@@ -194,3 +194,6 @@ $("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); location
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
 window.addEventListener("online", () => transport && transport.reconnectNow());
 document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });
+// Restore the session after a refresh (Log out clears it).
+const savedUser = localStorage.getItem("chat-user");
+if (savedUser) startSession(savedUser);
