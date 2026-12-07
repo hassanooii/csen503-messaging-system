@@ -14,11 +14,42 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 /* ---------- 1. state ---------- */
 let me = null, peer = null, transport = null;
-const chats = {};          // peer name -> array of {id, mine, text, time, pending}
-const unread = {};         // peer name -> count
+const chats = Object.create(null);  // peer name -> array of messages
+const unread = Object.create(null); // peer name -> count
 const seen = new Set();    // message ids already shown (no duplicates on screen)
 const outbox = [];         // messages waiting for a connection (no loss on our side)
 let knownUsers = [];
+const keyStorageName = other => "chat-key:" + JSON.stringify([me, other]);
+
+async function conversationKey(other) {
+  const value = localStorage.getItem(keyStorageName(other));
+  if (!value) throw new Error("Set a shared chat key first.");
+  return E2E.importSharedKey(value);
+}
+
+async function setChatKey() {
+  const other = peer;
+  if (!other) return;
+  try {
+    const name = keyStorageName(other);
+    const current = localStorage.getItem(name);
+    const value = window.prompt(
+      "Copy this key to share privately, or paste the key your chat partner gave you.",
+      current || E2E.generateSharedKey()
+    );
+    if (value === null) return;
+    await E2E.importSharedKey(value);
+    localStorage.setItem(name, value.trim());
+    for (const item of chats[other] || []) {
+      if (item.locked) seen.delete(item.id);
+    }
+    chats[other] = (chats[other] || []).filter(item => !item.locked);
+    await loadHistory();
+    if (peer === other) { toast("Chat with " + other); renderLog(); }
+  } catch (error) {
+    toast(error.message);
+  }
+}
 
 /* ---------- 2. transports ---------- */
 class WsTransport {                       // Protocol A
@@ -86,14 +117,15 @@ async function authCall(path) {
     const d = await r.json();
     if (!r.ok || d.ok === false) return ($("auth-msg").textContent = d.error || "Request failed.");
     if (path.endsWith("register")) return ($("auth-msg").textContent = "Account created. Now log in.");
-    startSession(body.username);
+    $("p").value = "";
+    await startSession(body.username);
   } catch (e) { $("auth-msg").textContent = "Cannot reach the server. Check the Wi-Fi and the address."; }
 }
 
 async function startSession(name) {
-  me = name; localStorage.setItem("chat-user", name);
+  me = name;
   $("auth").hidden = true; $("app").hidden = false;
-    await loadHistory();                                 // full history from the server (works on any device)
+  await loadHistory();                                 // full history from the server
   useProtocol($("proto").value);
   const lastPeer = localStorage.getItem("chat-peer-" + me);   // reopen the chat that was open before the refresh
   if (lastPeer && lastPeer !== me) { if (!knownUsers.includes(lastPeer)) knownUsers.push(lastPeer); openChat(lastPeer); }
@@ -102,7 +134,9 @@ async function startSession(name) {
 
 async function loadHistory() {
   try {
-    const list = await (await fetch(`/api/history/${encodeURIComponent(me)}`)).json();
+    const response = await fetch(`/api/history/${encodeURIComponent(me)}`);
+    if (!response.ok) return;
+    const list = await response.json();
     for (const m of list) await addIncoming(m, false);
   } catch (e) { console.warn("history unavailable", e); }
 }
@@ -117,7 +151,7 @@ async function handleIncoming(m) {
   if (m.type === "error") return toast(m.error || "Server rejected a message");
   if (!m.id || !m.from) return;
   // Always ack, even if it is a duplicate, so the server stops resending it.
-  transport && transport.send({ type: "ack", id: m.id });
+  if (m.to === me) transport && transport.send({ type: "ack", id: m.id });
   await addIncoming(m, true);
 }
 
@@ -125,9 +159,14 @@ async function addIncoming(m, live) {
   if (seen.has(m.id)) return;                           // already on screen -> ignore (no duplicates)
   seen.add(m.id);
   const mine = m.from === me, other = mine ? m.to : m.from;
-  let text;
-  try { text = await E2E.decrypt(m.text, other); } catch (e) { text = "[could not decrypt]"; }
-  (chats[other] ||= []).push({ id: m.id, mine, text, time: m.time });
+  let text, locked = false;
+  try {
+    text = await E2E.decrypt(m.text, await conversationKey(other), m);
+  } catch (error) {
+    text = "[Set the shared chat key to read this message]";
+    locked = true;
+  }
+  (chats[other] ||= []).push({ id: m.id, mine, text, time: m.time, locked });
   if (!knownUsers.includes(other) && other !== me) knownUsers.push(other);
   if (live && other !== peer) unread[other] = (unread[other] || 0) + 1;
   renderUsers(); if (other === peer) renderLog();
@@ -137,12 +176,19 @@ async function addIncoming(m, live) {
 async function sendText() {
   const box = $("text"), text = box.value;
   if (!text.trim() || !peer) return;
-  box.value = ""; autosize();
-  const msg = { type: "chat", id: uid(), from: me, to: peer,
-                text: await E2E.encrypt(text, peer), time: Math.floor(Date.now() / 1000) };
+  const other = peer;
+  const msg = { type: "chat", id: uid(), from: me, to: other,
+                time: Math.floor(Date.now() / 1000) };
+  try {
+    msg.text = await E2E.encrypt(text, await conversationKey(other), msg);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  if (box.value === text) { box.value = ""; autosize(); }
   seen.add(msg.id);
   const item = { id: msg.id, mine: true, text, time: msg.time, pending: true };
-  (chats[peer] ||= []).push(item); renderLog();
+  (chats[other] ||= []).push(item); renderLog();
   outbox.push({ msg, item }); flushOutbox();
 }
 
@@ -174,6 +220,7 @@ function renderUsers() {
 function openChat(n) {
   peer = n; unread[n] = 0; $("title").textContent = "Chat with " + n;
   localStorage.setItem("chat-peer-" + me, n);
+  $("chat-key").hidden = false;
   $("text").disabled = $("btn-send").disabled = false; renderUsers(); renderLog();
 }
 function renderLog() {
@@ -193,13 +240,25 @@ function autosize() { const t = $("text"); t.style.height = "auto"; t.style.heig
 $("btn-login").onclick = () => authCall("/api/login");
 $("btn-register").onclick = () => authCall("/api/register");
 $("btn-send").onclick = sendText;
+$("chat-key").onclick = setChatKey;
 $("text").oninput = autosize;
 $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } };
 $("proto").onchange = () => useProtocol($("proto").value);
-$("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); localStorage.removeItem("chat-peer-" + me); location.reload(); };
+$("btn-logout").onclick = async () => {
+  try {
+    const response = await fetch("/api/logout", { method: "POST" });
+    if (!response.ok) throw new Error();
+    localStorage.removeItem("chat-peer-" + me);
+    location.reload();
+  } catch (error) {
+    toast("Could not log out. Check your connection and try again.");
+  }
+};
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
 window.addEventListener("online", () => transport && transport.reconnectNow());
 document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });
 // Restore the session after a refresh (Log out clears it).
-const savedUser = localStorage.getItem("chat-user");
-if (savedUser) startSession(savedUser);
+fetch("/api/session")
+  .then(response => response.ok ? response.json() : null)
+  .then(session => { if (session) return startSession(session.username); })
+  .catch(error => console.warn("Session unavailable", error));
