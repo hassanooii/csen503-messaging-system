@@ -203,6 +203,13 @@ $("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); localSto
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
 window.addEventListener("online", () => transport && transport.reconnectNow());
 document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });
-// Restore the session after a refresh (Log out clears it).
-const savedUser = localStorage.getItem("chat-user");
-if (savedUser) startSession(savedUser);
+// Restore the session only if the saved user still exists on the server.
+(async () => {
+  const saved = localStorage.getItem("chat-user");
+  if (!saved) return;
+  try {
+    const users = await (await fetch("/api/users")).json();
+    if (users.includes(saved)) return startSession(saved);
+  } catch (e) {}
+  localStorage.removeItem("chat-user");          // stale session: show the login screen
+})();
