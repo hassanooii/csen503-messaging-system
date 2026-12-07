@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Network probe</title>
+<style>body{font:16px system-ui;padding:1rem;max-width:32rem;margin:auto}input,button{font:inherit;padding:.5rem;margin:.2rem 0}pre{background:#eee;padding:.7rem;overflow:auto}</style></head>
+<body>
+<h1>Network probe</h1>
+<p>Measures round-trip time (phone to server and back) with repeated requests. Run it at each distance from the router.</p>
+<label>Place label <input id="place" placeholder="e.g. near-1m"></label><br>
+<label>Samples <input id="n" type="number" value="50" min="10"></label><br>
+<button id="go">Start</button>
+<pre id="out">Results appear here.</pre>
+<script>
+// Each sample = one small GET /api/users; time measured with performance.now().
+document.getElementById("go").onclick = async () => {
+  const n = +document.getElementById("n").value, t = [], out = document.getElementById("out");
+  let lost = 0;
+  for (let i = 0; i < n; i++) {
+    const s = performance.now();
+    try { const r = await fetch("/api/users?x=" + i, { cache: "no-store", signal: AbortSignal.timeout(3000) }); await r.text(); t.push(performance.now() - s); }
+    catch (e) { lost++; }
+    out.textContent = `Running ${i + 1}/${n}…`; await new Promise(r => setTimeout(r, 100));
+  }
+  t.sort((a, b) => a - b);
+  const avg = t.reduce((a, b) => a + b, 0) / (t.length || 1), p95 = t[Math.floor(t.length * .95) - 1] ?? NaN;
+  out.textContent = `place: ${document.getElementById("place").value}\nsamples: ${n}  failed: ${lost}\n` +
+    `avg: ${avg.toFixed(1)} ms\nmin: ${t[0]?.toFixed(1)} ms\nmedian: ${t[t.length >> 1]?.toFixed(1)} ms\np95: ${p95.toFixed?.(1)} ms\nmax: ${t[t.length - 1]?.toFixed(1)} ms`;
+};
+</script></body></html>

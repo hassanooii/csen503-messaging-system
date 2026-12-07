@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CSEN 503 Chat</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login / register screen -->
+  <section id="auth">
+    <h1>Sign in to chat</h1>
+    <input id="u" placeholder="Username" autocomplete="username" autocapitalize="none">
+    <input id="p" type="password" placeholder="Password" autocomplete="current-password">
+    <div class="row">
+      <button id="btn-login">Log in</button>
+      <button id="btn-register" class="ghost">Create account</button>
+    </div>
+    <p id="auth-msg" role="alert"></p>
+  </section>
+
+  <!-- Chat screen -->
+  <section id="app" hidden>
+    <header>
+      <span id="dot" class="dot off"></span>
+      <span id="status">Connecting…</span>
+      <select id="proto" aria-label="Protocol">
+        <option value="ws">Protocol A: WebSocket</option>
+        <option value="http">Protocol B: HTTP polling</option>
+      </select>
+      <button id="btn-logout" class="ghost">Log out</button>
+    </header>
+    <nav id="users" aria-label="Conversations"></nav>
+    <main>
+      <h2 id="title">Pick someone to chat with</h2>
+      <div id="log"></div>
+      <div class="row">
+        <textarea id="text" rows="1" placeholder="Type a message" disabled></textarea>
+        <button id="btn-send" disabled>Send</button>
+      </div>
+    </main>
+  </section>
+
+  <script src="crypto.js"></script> <!-- Mamdouh: E2E.encrypt / E2E.decrypt -->
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,196 @@
+/* Hassan: phone chat page.
+ * Layout of this file:
+ *   1. state            4. incoming messages (dedupe + ack)
+ *   2. transports       5. sending (encrypt, outbox)
+ *   3. auth + history   6. UI rendering + events
+ * The two transports (WebSocket / HTTP polling) share one tiny interface:
+ *   start(), send(obj) -> Promise<bool>, close()
+ * so the protocol switch only swaps which class is used. */
+"use strict";
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// crypto.randomUUID needs HTTPS, so build our own unique id (works on plain http).
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+
+/* ---------- 1. state ---------- */
+let me = null, peer = null, transport = null;
+const chats = {};          // peer name -> array of {id, mine, text, time, pending}
+const unread = {};         // peer name -> count
+const seen = new Set();    // message ids already shown (no duplicates on screen)
+const outbox = [];         // messages waiting for a connection (no loss on our side)
+let knownUsers = [];
+
+/* ---------- 2. transports ---------- */
+class WsTransport {                       // Protocol A
+  start() { this.stopped = false; this.retry = 500; this.open(); }
+  open() {
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    this.ws = new WebSocket(`${scheme}://${location.host}/ws/${encodeURIComponent(me)}`);
+    this.ws.onopen = () => { this.retry = 500; setStatus(true); flushOutbox(); };
+    this.ws.onmessage = e => { try { handleIncoming(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+    this.ws.onclose = () => {             // auto-reconnect with backoff (offline sync starts on server side)
+      setStatus(false);
+      if (!this.stopped) setTimeout(() => this.open(), this.retry = Math.min(this.retry * 2, 4000));
+    };
+    this.ws.onerror = () => this.ws.close();
+  }
+  async send(obj) {
+    if (!this.ws || this.ws.readyState !== 1) return false;
+    this.ws.send(JSON.stringify(obj)); return true;
+  }
+  reconnectNow() { if (!this.ws || this.ws.readyState > 1) this.open(); }
+  close() { this.stopped = true; if (this.ws) this.ws.close(); }
+}
+
+class HttpTransport {                     // Protocol B: POST to send, poll every second
+  start() { this.stopped = false; this.loop(); }
+  async loop() {
+    while (!this.stopped) {
+      try {
+        const r = await fetch(`/poll/${encodeURIComponent(me)}`, { signal: AbortSignal.timeout(3000) });
+        if (!r.ok) throw new Error(r.status);
+        setStatus(true);
+        for (const m of await r.json()) handleIncoming(m);
+        flushOutbox();
+      } catch (e) { setStatus(false); }
+      await sleep(1000);
+    }
+  }
+  async send(obj) {
+    try {
+      const r = await fetch(obj.type === "ack" ? "/ack" : "/send", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(obj), signal: AbortSignal.timeout(3000) });
+      return r.ok;
+    } catch (e) { return false; }
+  }
+  reconnectNow() {}
+  close() { this.stopped = true; }
+}
+
+function useProtocol(name) {
+  if (transport) transport.close();
+  transport = name === "http" ? new HttpTransport() : new WsTransport();
+  transport.start();
+}
+
+/* ---------- 3. auth + history ---------- */
+async function authCall(path) {
+  const body = { username: $("u").value.trim(), password: $("p").value };
+  if (!body.username || !body.password) return ($("auth-msg").textContent = "Enter a username and a password.");
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) return ($("auth-msg").textContent = d.error || "Request failed.");
+    if (path.endsWith("register")) return ($("auth-msg").textContent = "Account created. Now log in.");
+    startSession(body.username);
+  } catch (e) { $("auth-msg").textContent = "Cannot reach the server. Check the Wi-Fi and the address."; }
+}
+
+async function startSession(name) {
+  me = name; localStorage.setItem("chat-user", name);
+  $("auth").hidden = true; $("app").hidden = false;
+  await loadHistory();                                 // full history from the server (works on any device)
+  useProtocol($("proto").value);
+  refreshUsers(); setInterval(refreshUsers, 5000);
+}
+
+async function loadHistory() {
+  try {
+    const list = await (await fetch(`/api/history/${encodeURIComponent(me)}`)).json();
+    for (const m of list) await addIncoming(m, false);
+  } catch (e) { console.warn("history unavailable", e); }
+}
+
+async function refreshUsers() {
+  try { knownUsers = (await (await fetch("/api/users")).json()).filter(u => u !== me); renderUsers(); } catch (e) {}
+}
+
+/* ---------- 4. incoming messages ---------- */
+async function handleIncoming(m) {
+  if (m.type === "ack") return;                         // acks for our own sends: nothing to show
+  if (m.type === "error") return toast(m.error || "Server rejected a message");
+  if (!m.id || !m.from) return;
+  // Always ack, even if it is a duplicate, so the server stops resending it.
+  transport && transport.send({ type: "ack", id: m.id });
+  await addIncoming(m, true);
+}
+
+async function addIncoming(m, live) {
+  if (seen.has(m.id)) return;                           // already on screen -> ignore (no duplicates)
+  seen.add(m.id);
+  const mine = m.from === me, other = mine ? m.to : m.from;
+  let text;
+  try { text = await E2E.decrypt(m.text, other); } catch (e) { text = "[could not decrypt]"; }
+  (chats[other] ||= []).push({ id: m.id, mine, text, time: m.time });
+  if (!knownUsers.includes(other) && other !== me) knownUsers.push(other);
+  if (live && other !== peer) unread[other] = (unread[other] || 0) + 1;
+  renderUsers(); if (other === peer) renderLog();
+}
+
+/* ---------- 5. sending ---------- */
+async function sendText() {
+  const box = $("text"), text = box.value;
+  if (!text.trim() || !peer) return;
+  box.value = ""; autosize();
+  const msg = { type: "chat", id: uid(), from: me, to: peer,
+                text: await E2E.encrypt(text, peer), time: Math.floor(Date.now() / 1000) };
+  seen.add(msg.id);
+  const item = { id: msg.id, mine: true, text, time: msg.time, pending: true };
+  (chats[peer] ||= []).push(item); renderLog();
+  outbox.push({ msg, item }); flushOutbox();
+}
+
+let flushing = false;
+async function flushOutbox() {                           // keeps order, retries until the send works
+  if (flushing) return; flushing = true;
+  while (outbox.length && transport && await transport.send(outbox[0].msg)) {
+    outbox[0].item.pending = false; outbox.shift(); renderLog();
+  }
+  flushing = false;
+}
+
+/* ---------- 6. UI ---------- */
+function setStatus(on) {
+  $("dot").className = "dot " + (on ? "on" : "off");
+  $("status").textContent = on ? "Connected" : "Offline, reconnecting…";
+}
+function toast(t) { $("title").textContent = t; }
+
+function renderUsers() {
+  const names = [...new Set([...knownUsers, ...Object.keys(chats)])].sort();
+  $("users").replaceChildren(...names.map(n => {
+    const b = document.createElement("button");
+    b.textContent = n; if (n === peer) b.className = "active";
+    if (unread[n]) { const s = document.createElement("span"); s.className = "badge"; s.textContent = unread[n]; b.append(s); }
+    b.onclick = () => openChat(n); return b;
+  }));
+}
+function openChat(n) {
+  peer = n; unread[n] = 0; $("title").textContent = "Chat with " + n;
+  $("text").disabled = $("btn-send").disabled = false; renderUsers(); renderLog();
+}
+function renderLog() {
+  const log = $("log");
+  log.replaceChildren(...(chats[peer] || []).map(m => {
+    const d = document.createElement("div");
+    d.className = "msg" + (m.mine ? " mine" : "") + (m.pending ? " pending" : "");
+    d.textContent = m.text;                              // textContent => special characters shown exactly as typed
+    const t = document.createElement("small");
+    t.textContent = new Date(m.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (m.pending ? " · sending" : "");
+    d.append(t); return d;
+  }));
+  log.scrollTop = log.scrollHeight;
+}
+function autosize() { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 96) + "px"; }
+
+$("btn-login").onclick = () => authCall("/api/login");
+$("btn-register").onclick = () => authCall("/api/register");
+$("btn-send").onclick = sendText;
+$("text").oninput = autosize;
+$("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } };
+$("proto").onchange = () => useProtocol($("proto").value);
+$("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); location.reload(); };
+// When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
+window.addEventListener("online", () => transport && transport.reconnectNow());
+document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });

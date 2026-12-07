@@ -1,0 +1,44 @@
+/* Mobile-first. System fonts only: the Wi-Fi may have no internet, so no web fonts. */
+:root{
+  --ink:#14202b; --muted:#5b6b7a; --bg:#e9eef2; --card:#fff;
+  --mine:#0f766e; --line:#cfd8df; --ok:#16a34a; --bad:#dc2626;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+button,input,select,textarea{font:inherit}
+button{background:var(--mine);color:#fff;border:0;border-radius:10px;padding:.6rem 1rem;cursor:pointer}
+button.ghost{background:transparent;color:var(--mine);border:1px solid var(--mine)}
+button:disabled{opacity:.45}
+input,textarea,select{border:1px solid var(--line);border-radius:10px;padding:.6rem .8rem;background:var(--card);color:var(--ink)}
+:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+[hidden]{display:none!important}
+
+#auth{max-width:22rem;margin:0 auto;padding:12vh 1.2rem 1rem;display:flex;flex-direction:column;gap:.7rem}
+#auth h1{margin:0 0 .5rem;font-size:1.6rem}
+#auth-msg{min-height:1.4em;margin:0;color:var(--bad)}
+.row{display:flex;gap:.5rem}
+.row>*{flex:1}
+
+#app{height:100dvh;display:flex;flex-direction:column;max-width:48rem;margin:0 auto;background:var(--card)}
+header{display:flex;align-items:center;gap:.5rem;padding:.5rem .8rem;border-bottom:1px solid var(--line)}
+header select{flex:1;min-width:0;padding:.35rem}
+header button{padding:.35rem .7rem}
+.dot{width:.7rem;height:.7rem;border-radius:50%}
+.dot.on{background:var(--ok)} .dot.off{background:var(--bad)}
+#status{font-size:.85rem;color:var(--muted)}
+
+#users{display:flex;gap:.4rem;overflow-x:auto;padding:.5rem .8rem;border-bottom:1px solid var(--line)}
+#users button{background:var(--bg);color:var(--ink);border:1px solid var(--line);white-space:nowrap;padding:.4rem .8rem}
+#users button.active{background:var(--ink);color:#fff}
+#users .badge{margin-left:.4rem;background:var(--bad);color:#fff;border-radius:99px;padding:0 .45rem;font-size:.75rem}
+
+main{flex:1;display:flex;flex-direction:column;min-height:0;padding:.6rem .8rem}
+main h2{margin:0 0 .5rem;font-size:1rem;color:var(--muted);font-weight:600}
+#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:.35rem;padding-bottom:.5rem}
+.msg{max-width:80%;padding:.45rem .7rem;border-radius:14px;background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.mine{align-self:flex-end;background:var(--mine);color:#fff}
+.msg small{display:block;font-size:.7rem;opacity:.7;margin-top:.15rem}
+.msg.pending{opacity:.6}
+#text{resize:none;flex:4;max-height:6rem}
+@media (prefers-reduced-motion:no-preference){.msg{transition:opacity .2s}}
