@@ -10,6 +10,7 @@ clients = {}
 def register_client(user, websocket):
     """Someone came online: add them to the table."""
     clients[user] = websocket
+    print(f"[+] {user} connected. Online now: {list(clients)}")
 
 def remove_client(user, websocket=None):
     """Someone left: remove them.
@@ -17,7 +18,8 @@ def remove_client(user, websocket=None):
     This protects a user who reconnected quickly from being removed by
     their old, dead connection closing later."""
     if websocket is None or clients.get(user) is websocket:
-        clients.pop(user, None)
+        if clients.pop(user, None) is not None:
+            print(f"[-] {user} disconnected. Online now: {list(clients)}")
 
 async def send_to(user, message):
     """Deliver a message to one user. Returns True if sent, False if not."""
