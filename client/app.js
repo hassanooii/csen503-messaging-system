@@ -26,7 +26,7 @@ class WsTransport {                       // Protocol A
   open() {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     this.ws = new WebSocket(`${scheme}://${location.host}/ws/${encodeURIComponent(me)}`);
-    this.ws.onopen = () => { this.retry = 500; setStatus(true); flushOutbox(); };
+    this.ws.onopen = () => { this.retry = 500; setStatus(true); loadHistory(); flushOutbox(); };
     this.ws.onmessage = e => { try { handleIncoming(JSON.parse(e.data)); } catch (err) { console.error(err); } };
     this.ws.onclose = () => {             // auto-reconnect with backoff (offline sync starts on server side)
       setStatus(false);
@@ -38,7 +38,10 @@ class WsTransport {                       // Protocol A
     if (!this.ws || this.ws.readyState !== 1) return false;
     this.ws.send(JSON.stringify(obj)); return true;
   }
-  reconnectNow() { if (!this.ws || this.ws.readyState > 1) this.open(); }
+  reconnectNow() {
+  if (this.ws) { this.ws.onclose = null; try { this.ws.close(); } catch (e) {} }
+  setStatus(false); this.open();
+}
   close() { this.stopped = true; if (this.ws) this.ws.close(); }
 }
 
@@ -90,8 +93,10 @@ async function authCall(path) {
 async function startSession(name) {
   me = name; localStorage.setItem("chat-user", name);
   $("auth").hidden = true; $("app").hidden = false;
-  await loadHistory();                                 // full history from the server (works on any device)
+    await loadHistory();                                 // full history from the server (works on any device)
   useProtocol($("proto").value);
+  const lastPeer = localStorage.getItem("chat-peer-" + me);   // reopen the chat that was open before the refresh
+  if (lastPeer && lastPeer !== me) { if (!knownUsers.includes(lastPeer)) knownUsers.push(lastPeer); openChat(lastPeer); }
   refreshUsers(); setInterval(refreshUsers, 5000);
 }
 
@@ -168,6 +173,7 @@ function renderUsers() {
 }
 function openChat(n) {
   peer = n; unread[n] = 0; $("title").textContent = "Chat with " + n;
+  localStorage.setItem("chat-peer-" + me, n);
   $("text").disabled = $("btn-send").disabled = false; renderUsers(); renderLog();
 }
 function renderLog() {
@@ -190,7 +196,7 @@ $("btn-send").onclick = sendText;
 $("text").oninput = autosize;
 $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } };
 $("proto").onchange = () => useProtocol($("proto").value);
-$("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); location.reload(); };
+$("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); localStorage.removeItem("chat-peer-" + me); location.reload(); };
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
 window.addEventListener("online", () => transport && transport.reconnectNow());
 document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });
