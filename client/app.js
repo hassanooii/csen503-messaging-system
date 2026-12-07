@@ -194,7 +194,10 @@ $("btn-login").onclick = () => authCall("/api/login");
 $("btn-register").onclick = () => authCall("/api/register");
 $("btn-send").onclick = sendText;
 $("text").oninput = autosize;
-$("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } };
+$("text").onkeydown = e => {
+  const phone = matchMedia("(pointer: coarse)").matches;      // new line
+  if (e.key === "Enter" && !e.shiftKey && !phone) { e.preventDefault(); sendText(); }
+};
 $("proto").onchange = () => useProtocol($("proto").value);
 $("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); localStorage.removeItem("chat-peer-" + me); location.reload(); };
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
