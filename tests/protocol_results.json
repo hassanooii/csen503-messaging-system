@@ -1,0 +1,16 @@
+[
+  {
+    "protocol": "WebSocket",
+    "delivered": 100,
+    "avg_ms": 1.1,
+    "max_ms": 2.2,
+    "msgs_per_sec": 33.0
+  },
+  {
+    "protocol": "HTTP polling",
+    "delivered": 100,
+    "avg_ms": 616.8,
+    "max_ms": 1107.4,
+    "msgs_per_sec": 18.8
+  }
+]
