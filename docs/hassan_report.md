@@ -9,15 +9,15 @@
 - Mobile-first single page: login/register, conversation bar, one chat log per user, connection dot.
 - Protocol switch (A: WebSocket, B: HTTP polling) swaps one transport class.
 - Duplicates ignored by message id; every received message acked; unsent messages kept in an outbox.
-- Auto reconnect with backoff and on `online` event, so missed messages arrive without refresh.
-- Known limits: no group chat; login state is not kept after a page reload.
+- Auto reconnect with backoff and on `online` event (reloading history on reconnect), so missed messages arrive without refresh.
+- Known limits: no group chat; username and active peer are kept in `localStorage` across page reloads, but without a cryptographic session token yet.
 
 **Performance test: network conditions** (`tests/netprobe.html`)
-- Setup: 1 phone, GET /api/users, 50 samples per position, same router, message size ~100 bytes.
+- Setup: 1 phone, GET /api/users, 50 samples per position, same hotspot, message size ~100 bytes.
 
 | Position | Distance / walls | Avg (ms) | p95 (ms) | Failed |
 |---|---|---|---|---|
-| Near | 1 m, line of sight | | | |
-| Far | ___ m, ___ walls | | | |
+| Near | 1 m, line of sight | 15.1 | 17.8 | 0 |
+| Far | ~8 m, 2 walls | 93.4 | 154.5 | 1 |
 
-- Explanation: (fill in after measuring: weaker signal means retransmissions at the Wi-Fi layer, so higher and more variable delay.)
+- Explanation: Weaker Wi-Fi signal through distance and walls causes link-layer packet loss and retransmissions, increasing average RTT by ~6× (15.1 ms to 93.4 ms), raising tail latency (p95 from 17.8 ms to 154.5 ms), and causing 1 failed sample.
