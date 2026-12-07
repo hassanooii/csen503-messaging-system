@@ -13,10 +13,10 @@ A chat app: one laptop is the server, each team member's phone is a client (mobi
 ## Run it
 1. Install: `pip install -r requirements.txt`
 2. Start the server on the laptop: `uvicorn server.core:app --host 0.0.0.0 --port 8000`
-   (until the real server is ready, use the dev stand-in: `uvicorn tests.mock_server:app --host 0.0.0.0 --port 8000`)
+   (for a local demo while the team server is under development, use `uvicorn tests.mamdouh_demo:app --host 127.0.0.1 --port 8000` and open `http://localhost:8000`).
 3. Find the laptop IP (`ipconfig` on Windows, look for the IPv4 address of the Wi-Fi adapter).
-4. On every phone (same Wi-Fi or hotspot) open `http://<laptop-ip>:8000`.
-5. Create an account, log in, pick a user, chat. The dropdown at the top switches Protocol A / B.
+4. For encrypted chat on phones (same Wi-Fi or hotspot), serve the site over trusted HTTPS and open the HTTPS address on each phone.
+5. Create an account, log in, pick a user, and set the same shared key on both devices. The dropdown at the top switches Protocol A / B. See [Mamdouh's walkthrough](docs/mamdouh_walkthrough.md) for the key setup.
 6. Server metrics: `http://<laptop-ip>:8000/stats`.
 
 ## Message format (shared contract)
