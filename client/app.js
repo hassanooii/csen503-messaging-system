@@ -148,6 +148,7 @@ class WsTransport {                       // Protocol A
     });
   }
   reconnectNow() {
+    if (this.stopped || this.ws?.readyState === WebSocket.CONNECTING) return;
     this.closeSocket();
     setStatus(false);
     this.open();
@@ -278,10 +279,15 @@ async function addIncoming(m, live) {
 }
 
 /* ---------- 5. sending ---------- */
-async function sendText() {
+let composeQueue = Promise.resolve();
+function sendText() {
   const box = $("text"), text = box.value;
   if (!text.trim() || !peer) return;
   const other = peer;
+  composeQueue = composeQueue.then(() => queueMessage(box, text, other)).catch(error => toast(error.message));
+}
+
+async function queueMessage(box, text, other) {
   const msg = { type: "chat", id: uid(), from: me, to: other,
                 time: Math.floor(Date.now() / 1000) };
   try {
@@ -294,16 +300,20 @@ async function sendText() {
   seen.add(msg.id);
   const item = { id: msg.id, mine: true, text, time: msg.time, pending: true };
   (chats[other] ||= []).push(item); renderLog();
-  outbox.push({ msg, item }); writeOutboxEntry(msg, false); flushOutbox();
+  queuedAt = Math.max(Date.now(), queuedAt + 1);
+  outbox.push({ msg, item, queuedAt }); writeOutboxEntry(msg, false); flushOutbox();
 }
 
 const outboxPrefix = () => "chat-outbox:" + me + ":";
+let queuedAt = 0;
 
 function writeOutboxEntry(msg, failed) {
   try {
     const name = outboxPrefix() + msg.id;
     if (failed === undefined) localStorage.removeItem(name);
-    else localStorage.setItem(name, JSON.stringify({msg, failed}));
+    else localStorage.setItem(name, JSON.stringify({
+      msg, failed, queuedAt: outbox.find(entry => entry.msg.id === msg.id)?.queuedAt,
+    }));
   } catch {
     toast("This browser could not save the outbox. Keep this tab open.");
   }
@@ -318,7 +328,9 @@ async function restoreOutbox() {
       if (entry?.msg?.from === me) saved.push(entry);
     } catch { continue; }
   }
-  for (const {msg, failed} of saved) {
+  saved.sort((a, b) => (a.queuedAt ?? a.msg.time * 1000) - (b.queuedAt ?? b.msg.time * 1000));
+  for (const record of saved) {
+    const {msg, failed} = record;
     if (seen.has(msg.id)) {
       writeOutboxEntry(msg);
       continue;
@@ -327,21 +339,34 @@ async function restoreOutbox() {
     const item = chats[msg.to].find(entry => entry.id === msg.id);
     item.failed = failed;
     item.pending = !failed;
-    outbox.push({msg, item});
+    const order = record.queuedAt ?? msg.time * 1000;
+    queuedAt = Math.max(queuedAt, order);
+    outbox.push({msg, item, queuedAt: order});
   }
 }
 
 let flushing = false;
 let outboxRetry;
+function hasReadyMessage() {
+  const earlier = new Set();
+  return outbox.some(({msg, item}) => {
+    if (earlier.has(msg.to)) return false;
+    earlier.add(msg.to);
+    return !item.failed;
+  });
+}
+
 async function flushOutbox() {
   if (flushing) return;
   flushing = true;
   clearTimeout(outboxRetry);
   try {
+    const blocked = new Set();
     for (const entry of [...outbox]) {
       const {msg, item} = entry;
       if (!transport) break;
-      if (item.failed) continue;
+      if (blocked.has(msg.to)) continue;
+      if (item.failed) { blocked.add(msg.to); continue; }
       try {
         if (!await transport.send(msg)) break;
         outbox.splice(outbox.indexOf(entry), 1);
@@ -349,6 +374,7 @@ async function flushOutbox() {
       } catch (error) {
         if (!(error instanceof SendRejected)) break;
         item.failed = true;
+        blocked.add(msg.to);
         writeOutboxEntry(msg, true);
         toast(error.message);
       }
@@ -357,7 +383,7 @@ async function flushOutbox() {
     }
   } finally {
     flushing = false;
-    if (outbox.some(({item}) => !item.failed)) outboxRetry = setTimeout(flushOutbox, 1000);
+    if (hasReadyMessage()) outboxRetry = setTimeout(flushOutbox, 1000);
   }
 }
 
@@ -390,7 +416,7 @@ function renderLog() {
     d.className = "msg" + (m.mine ? " mine" : "") + (m.pending ? " pending" : "");
     d.textContent = m.text;                              // textContent => special characters shown exactly as typed
     const t = document.createElement("small");
-    const delivery = m.pending ? " · sending" : m.failed ? " · failed" : m.mine ? " · sent" : "";
+    const delivery = m.pending ? " · queued" : m.failed ? " · failed" : m.mine ? " · sent" : "";
     t.textContent = new Date(m.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + delivery;
     d.append(t);
     if (m.failed) {
@@ -405,6 +431,18 @@ function renderLog() {
         flushOutbox();
       };
       d.append(retry);
+      const discard = document.createElement("button");
+      discard.textContent = "Discard";
+      discard.onclick = () => {
+        const index = outbox.findIndex(entry => entry.item === m);
+        if (index < 0 || !window.confirm("Discard this failed message?")) return;
+        const [{msg}] = outbox.splice(index, 1);
+        writeOutboxEntry(msg);
+        chats[msg.to] = chats[msg.to].filter(item => item !== m);
+        renderLog();
+        flushOutbox();
+      };
+      d.append(discard);
     } return d;
   }));
   log.scrollTop = log.scrollHeight;
@@ -433,6 +471,10 @@ $("btn-logout").onclick = async () => {
 };
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
 window.addEventListener("online", () => transport && transport.reconnectNow());
+window.addEventListener("offline", () => {
+  if (transport instanceof WsTransport) transport.closeSocket();
+  if (transport) setStatus(false);
+});
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && transport instanceof WsTransport &&
       (!transport.ws || transport.ws.readyState >= WebSocket.CLOSING)) transport.reconnectNow();

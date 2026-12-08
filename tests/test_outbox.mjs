@@ -23,7 +23,7 @@ test("disconnect retains queued IDs, rejection is visible, and only receipts rem
       renderLog = () => {};
       toast = () => {};
       for (const id of ["first", "second"]) {
-        const msg = {id, from: me, text: "v1.ciphertext"};
+        const msg = {id, from: me, to: "bob", text: "v1.ciphertext"};
         const item = {pending: true};
         outbox.push({msg, item});
         writeOutboxEntry(msg, false);
@@ -36,20 +36,21 @@ test("disconnect retains queued IDs, rejection is visible, and only receipts rem
         return true;
       }};
       await flushOutbox();
-      failed = outbox.length === 1 && outbox[0].item.failed && !outbox[0].item.pending;
+      failed = outbox.length === 2 && outbox[0].item.failed && !outbox[0].item.pending;
       retained = JSON.parse(localStorageValue()).msg.id;
       outbox[0].item.failed = false;
       outbox[0].item.pending = true;
-      transport = {send: async msg => msg.id === "first"};
+      transport = {send: async msg => { delivered.push(msg.id); return true; }};
       await flushOutbox();
     })()
   `, Object.assign(context, {
-    offlineIds: "", failed: false, retained: "",
+    offlineIds: "", failed: false, retained: "", delivered: [],
     localStorageValue: () => storage.get("chat-outbox:alice:first"),
   }));
   assert.equal(context.offlineIds, "first,second");
   assert.equal(context.failed, true);
   assert.equal(context.retained, "first");
+  assert.deepEqual(context.delivered, ["first", "second"]);
   assert.equal(storage.has("chat-outbox:alice:second"), false);
   assert.equal(storage.has("chat-outbox:alice:first"), false);
 });

@@ -12,13 +12,22 @@ A chat app: one laptop is the server, each team member's phone is a client (mobi
 | Hassan | Phone UI, Wi-Fi setup, repo, README, report merge | `client/index.html`, `app.js`, `style.css` |
 | Mamdouh | SQLite, login, history, offline sync, E2E encryption | `server/storage.py`, `client/crypto.js` |
 
-## Run it
-1. Run `python -m pip install -r requirements.txt`.
-2. To test on the laptop, run `python -m uvicorn server.core:app --host 127.0.0.1 --port 8000` and open `http://localhost:8000`. For phones, bind to `0.0.0.0` and use the HTTPS command in the linked walkthrough.
-3. Find the laptop IP (`ipconfig` on Windows, look for the IPv4 address of the Wi-Fi adapter).
-4. For encrypted chat on phones (same Wi-Fi or hotspot), serve the site over trusted HTTPS and open the HTTPS address on each phone.
-5. Create an account, log in, pick a user, and set the same shared key on both devices. The dropdown at the top switches Protocol A / B. See [Mamdouh's walkthrough](docs/mamdouh_walkthrough.md) for the key setup.
-6. Open `/stats` on the same server address to see live metrics.
+## Run on the laptop only
+
+From the folder containing `requirements.txt`, run:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m uvicorn server.core:app --host 127.0.0.1 --port 8000
+```
+
+On the laptop, open `http://localhost:8000`.
+
+## Run for phones on Wi-Fi
+
+1. Join the same Wi-Fi or hotspot on the laptop and phones. On Windows, use `ipconfig` to find the laptop’s Wi-Fi IPv4 address.
+2. Prepare a certificate that covers the address the phones will open. Follow the [HTTPS walkthrough](docs/mamdouh_walkthrough.md#set-up-https-and-keys-before-the-phone-demo) to get the certificate and key paths. Run the HTTPS command with `--host 0.0.0.0` so the server listens on the LAN.
+3. Open `https://<laptop-wi-fi-ip>:8000/stats` on each phone to confirm reachability and certificate trust. Then open the same address without `/stats`, sign in, set the same conversation key on both devices, and test each protocol.
 
 On Windows, allow inbound TCP port 8000 on the Private profile for the demo network. Verify each phone can open `https://<laptop-ip>:8000/stats` without a certificate warning. If the page is unreachable, check that the devices share the same hotspot and that client isolation is disabled. The [HTTPS walkthrough](docs/mamdouh_walkthrough.md) shows the certificate and Uvicorn options.
 
@@ -44,6 +53,7 @@ Ack : {"type":"ack","id":"unique-id"}
 - `app.js` has one tiny transport interface (`start / send / close`), so the protocol switch only swaps a class.
 - Duplicates: every message id is kept in a `seen` set; a repeated id is ignored but still acked.
 - Unsent messages wait in a browser outbox during a disconnect. The sender removes the entry after the server confirms that SQLite accepted it.
+- If the server rejects a message, use **Retry** to resend the original ID or **Discard** to remove the failed entry. Later messages in that conversation wait behind the failed one. Other conversations can continue.
 - Messages are drawn with `textContent`, so Arabic, quotes, braces and `\n` appear exactly as typed.
 - Encryption hooks: `E2E.encrypt` before sending, `E2E.decrypt` after receiving (`client/crypto.js`).
 - Each active session can receive messages. A receipt confirms delivery for the recipient account. Devices that come online later can retrieve the full history.
