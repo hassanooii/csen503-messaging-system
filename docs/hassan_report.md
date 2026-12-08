@@ -3,8 +3,8 @@
 The network measurements below come from the original phone probe. For current phone access over trusted HTTPS and the updated chat-key controls, see the [demo walkthrough](mamdouh_walkthrough.md).
 
 **Network setup**
-- Laptop runs the server on `0.0.0.0:8000`; phones join the same Wi-Fi/hotspot and open `http://<laptop-ip>:8000`.
-- No config on phones: only a URL. Windows firewall rule allows TCP 8000.
+- The laptop binds to `0.0.0.0:8000` with TLS. Phones on the same Wi-Fi or hotspot open `https://<laptop-ip>:8000`. Laptop-only development may use `http://localhost:8000`.
+- The Windows firewall must allow inbound TCP 8000 on the demo network. For mkcert, each phone must trust the local CA before it opens the app. Check that the page loads without a certificate warning, then sign in and set the conversation key in the browser.
 - Hotspot client isolation checked before the demo (all phones reach the server).
 
 **Interface**
@@ -17,11 +17,11 @@ The network measurements below come from the original phone probe. For current p
 - Known limits: no group chat; encryption needs HTTPS on phones; clearing browser data loses the key.
 
 **Performance test: network conditions** (`client/netprobe.html`)
-- Setup: 1 phone, GET /, 50 samples per position, same hotspot, message size ~100 bytes.
+- Setup: 1 phone, GET /, 50 samples per position, same hotspot. Request and response byte sizes were not recorded by the probe.
 
 | Position | Distance / walls | Avg (ms) | p95 (ms) | Failed |
 |---|---|---|---|---|
 | Near | 1 m, line of sight | 15.1 | 17.8 | 0 |
 | Far | ~8 m, 2 walls | 93.4 | 154.5 | 1 |
 
-- Explanation: Weaker Wi-Fi signal through distance and walls causes link-layer packet loss and retransmissions, increasing average RTT by ~6× (15.1 ms to 93.4 ms), raising tail latency (p95 from 17.8 ms to 154.5 ms), and causing 1 failed sample.
+- Mean RTT rose about 6.2× (15.1 ms to 93.4 ms), and p95 rose from 17.8 ms to 154.5 ms. One far sample failed. The probe did not record packet-level retransmissions, so it cannot confirm the cause.
