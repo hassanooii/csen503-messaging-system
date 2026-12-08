@@ -1,19 +1,28 @@
 # core.py - the server core (Mohamed's part)
+# This is the MAIN app: run it with  python -m uvicorn server.core:app ...
 import asyncio
 import time
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from pathlib import Path
+
+from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.concurrency import run_in_threadpool
+
+from server import storage
 
 RESEND_EVERY = 2          # seconds between resend rounds
 MAX_REMEMBERED = 100_000  # how many message ids the server remembers
 RATE_WINDOW = 5           # messages per second is averaged over this many seconds
 
-# The client table: username -> that user's open connection
+# The client table: username -> send_fn, a function that delivers ONE message
+# to that user (the protocol files provide it: WebSocket or HTTP queue).
 clients = {}
 
-# Messages sent but not yet acknowledged: username -> {message id -> message}
+# Unacknowledged message ids: username -> set of ids.
+# Only ids live here; the message text is always read from the database.
 pending = {}
 
 # Ids of messages the server already accepted (oldest are forgotten first)
@@ -64,71 +73,138 @@ def mark_processed(msg_id):
         processed.popitem(last=False)
 
 # ---------- Client table ----------
-def register_client(user, websocket):
-    """Someone came online: add them to the table."""
-    clients[user] = websocket
+async def register_client(user, send_fn):
+    """Someone came online: add them to the table, then give them what they missed.
+    send_fn is an async function: await send_fn(message) delivers one message."""
+    clients[user] = send_fn
     print(f"[+] {user} connected. Online now: {list(clients)}")
+    await deliver_pending(user)            # missed messages appear right away
 
-def remove_client(user, websocket=None):
-    """Someone left: remove them (only if the table still holds THIS connection)."""
-    if websocket is None or clients.get(user) is websocket:
+def remove_client(user, send_fn=None):
+    """Someone left: remove them.
+    If send_fn is given, only remove the entry if the table still holds THAT
+    one, so an old dead connection cannot delete a user who reconnected."""
+    if send_fn is None or clients.get(user) is send_fn:
         if clients.pop(user, None) is not None:
             print(f"[-] {user} disconnected. Online now: {list(clients)}")
 
 # ---------- Sending ----------
 async def try_send(user, message):
-    """Write a message into the user's connection. True if written, False if not."""
-    websocket = clients.get(user)
-    if websocket is None:
+    """Deliver a message through the user's send_fn. True if it worked."""
+    send_fn = clients.get(user)
+    if send_fn is None:
         return False                      # user is offline
     try:
-        await websocket.send_json(message)
+        await send_fn(message)
         return True
     except Exception:
-        remove_client(user, websocket)    # dead connection: clean up
+        remove_client(user, send_fn)      # dead connection: clean up
         return False
 
 async def send_to(user, message):
-    """Save the message as 'pending', then try to deliver it now.
-    It stays pending until the user acknowledges it."""
-    pending.setdefault(user, {})[message["id"]] = message
+    """Remember that this message is unacknowledged, then try to deliver it now.
+    The database already holds the full copy (handle_message saves it first)."""
+    pending.setdefault(user, set()).add(message["id"])
     return await try_send(user, message)
 
 def acknowledge(user, msg_id):
-    """The receiver confirmed it: forget the saved copy."""
-    if pending.get(user, {}).pop(msg_id, None) is not None:
+    """The receiver confirmed it: stop resending it."""
+    ids = pending.get(user)
+    if ids and msg_id in ids:
+        ids.discard(msg_id)
+        if not ids:
+            del pending[user]
         print(f"[ok] {user} acknowledged message {msg_id}")
 
 async def deliver_pending(user):
-    """Send every unacknowledged message to this user."""
-    for message in list(pending.get(user, {}).values()):
+    """Send this user every message the database says is not yet acknowledged."""
+    try:
+        missed = await run_in_threadpool(storage.get_missed_messages, user)
+    except Exception as error:
+        print("database error while loading missed messages:", error)
+        return
+    if not missed:
+        pending.pop(user, None)            # nothing waiting: clear any stale entry
+        return
+    ids = pending.setdefault(user, set())
+    for message in missed:
+        ids.add(message["id"])
         if not await try_send(user, message):
-            break                         # offline or failed: stop, try later
+            break                          # offline or failed: stop, try later
+
+# ---------- Called by Bassem's protocol files ----------
+async def handle_message(msg):
+    """A validated message arrived from a sender. Never raises, because a
+    failure here must not close the sender's connection."""
+    sender, msg_id = msg["from"], msg["id"]
+
+    # 1. Fast duplicate check (memory)
+    if already_processed(msg_id):
+        stats["duplicates_ignored"] += 1
+        print(f"[dup] ignored repeated message {msg_id} from {sender}")
+        return
+
+    # 2. Save to the database (runs in a thread so SQLite never blocks the server)
+    try:
+        is_new = await run_in_threadpool(storage.save_message, msg)
+    except ValueError as error:
+        # Not in the encrypted v1 format: tell the sender, do not deliver
+        await try_send(sender, {"type": "error", "code": "not_encrypted",
+                                "detail": str(error)})
+        return
+    except Exception as error:
+        print("database error:", error)
+        await try_send(sender, {"type": "error", "code": "server_error",
+                                "detail": "Message could not be saved."})
+        return
+
+    mark_processed(msg_id)
+    if not is_new:                     # the database already had this id (e.g. after a restart)
+        stats["duplicates_ignored"] += 1
+        print(f"[dup] ignored repeated message {msg_id} from {sender} (database)")
+        return
+
+    # 3. Count it, log it, deliver it
+    record_message()
+    # The server only ever sees the encrypted text, so this is safe to print.
+    # (Shortened so a long message does not flood the terminal.)
+    shown = msg["text"] if len(msg["text"]) <= 80 else msg["text"][:80] + "..."
+    print(f"[msg] {sender} -> {msg['to']} id={msg_id} text={shown}")
+    await send_to(msg["to"], {**msg, "type": "chat"})
+
+
+async def handle_ack(user, msg_id):
+    """The receiver confirmed a message: forget the memory copy and tell the database."""
+    acknowledge(user, msg_id)
+    try:
+        await run_in_threadpool(storage.mark_delivered, user, msg_id)
+    except Exception as error:
+        print("database error while acknowledging:", error)
 
 async def resend_loop():
-    """Background job: every few seconds, resend what is still unacknowledged."""
+    """Background job: every few seconds, resend what is still unacknowledged
+    and drop HTTP phones that stopped polling."""
     while True:
         await asyncio.sleep(RESEND_EVERY)
         try:
+            await http_protocol._purge_idle()          # remove silent HTTP phones
             for user in list(pending):
-                waiting = pending[user]
-                if waiting and user in clients:
-                    print(f"[~] resending {len(waiting)} unacknowledged message(s) to {user}")
+                if pending.get(user) and user in clients:
+                    print(f"[~] resending {len(pending[user])} unacknowledged message(s) to {user}")
                     await deliver_pending(user)
         except Exception as error:
             print("resend loop error:", error)   # never let this job die
 
+# ---------- The app ----------
 @asynccontextmanager
 async def lifespan(app):
+    storage.init_db(app.state.db_path)           # create the database tables
     task = asyncio.create_task(resend_loop())    # start the background job
     yield
     task.cancel()                                # stop it when the server stops
 
 app = FastAPI(lifespan=lifespan)
-
-@app.get("/")
-def home():
-    return {"status": "server is running"}
+app.state.db_path = storage.DB_PATH              # auth.py reads the path from here
 
 # The numbers, as JSON
 @app.get("/stats/data")
@@ -186,91 +262,16 @@ setInterval(refresh, 1000);
 </script>
 </body></html>""")
 
-# TEMPORARY door for testing. Bassem's protocol files replace this later
-# and call register_client / remove_client / send_to.
-@app.websocket("/ws/{user}")
-async def test_socket(websocket: WebSocket, user: str):
-    await websocket.accept()
-    register_client(user, websocket)
-    try:
-        await deliver_pending(user)            # give them what they missed
-        while True:
-            try:
-                message = await websocket.receive_json()
-                if message.get("type") == "ack":
-                    acknowledge(user, message.get("id"))
-                    continue
-                recipient = message["to"]
-                msg_id = message["id"]
-                if not isinstance(recipient, str) or not isinstance(msg_id, str):
-                    raise ValueError("'to' and 'id' must be text")
-            except WebSocketDisconnect:
-                raise                          # a real disconnect: handled below
-            except Exception:
-                await websocket.send_json(
-                    {"type": "error",
-                     "error": "Bad message: need JSON with text fields 'id' and 'to'"})
-                continue
+# ---------- Plug in the others' parts (keep this at the BOTTOM of the file) ----------
+# These files import "core", so they are imported last, after everything above exists.
+from server.auth import router as auth_router                 # noqa: E402  (Mamdouh)
+from server.protocols import ws_protocol, http_protocol       # noqa: E402  (Bassem)
 
-            if already_processed(msg_id):
-                # Same id again: do NOT route it twice, but confirm again
-                stats["duplicates_ignored"] += 1
-                print(f"[dup] ignored repeated message {msg_id} from {user}")
-                await try_send(user, {"type": "ack", "id": msg_id})
-                continue
+app.include_router(auth_router)            # /api/register, /api/login, ...
+app.include_router(ws_protocol.router)     # Protocol A: /ws/{user}
+app.include_router(http_protocol.router)   # Protocol B: /http/send, /http/poll, /http/ack
 
-            mark_processed(msg_id)
-            record_message()                   # count it for /stats
-            await send_to(recipient, message)
-            await try_send(user, {"type": "ack", "id": msg_id})   # tell the sender
-    except Exception:
-        pass                                   # any problem ends only THIS user's loop
-    finally:
-        remove_client(user, websocket)         # always runs
-
-# TEMPORARY test page (Hassan builds the real interface later)
-@app.get("/test")
-def test_page():
-    return HTMLResponse("""
-<h3>Test page (temporary)</h3>
-Your name: <input id="me"> <button onclick="join()">Join</button>
-<button onclick="leave()">Leave</button><br>
-<label><input type="checkbox" id="noack"> don't send acks (to test resending)</label><br>
-<label><input type="checkbox" id="nofilter"> show every copy (turn off this page's duplicate filter)</label>
-<br><br>
-Send to: <input id="to"> Text: <input id="text">
-<button onclick="sendMsg()">Send</button>
-<button onclick="sendAgain()">Send the same message again</button>
-<pre id="log"></pre>
-<script>
-let ws, lastMsg, counter = 0;
-const seen = new Set();
-function show(t) { document.getElementById("log").textContent += t + "\\n"; }
-function join() {
-  ws = new WebSocket("ws://" + location.host + "/ws/" + document.getElementById("me").value);
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.type === "ack") { show("[server got it] " + m.id); return; }
-    if (m.type) { show("[" + m.type + "] " + (m.error || "")); return; }
-    if (!document.getElementById("noack").checked) {
-      ws.send(JSON.stringify({type: "ack", id: m.id}));
-    }
-    if (!document.getElementById("nofilter").checked) {
-      if (seen.has(m.id)) return;
-      seen.add(m.id);
-    }
-    show(m.from + ": " + m.text);
-  };
-}
-function leave() { ws.close(); }
-function sendMsg() {
-  const me = document.getElementById("me").value;
-  lastMsg = {
-    id: me + "-" + Date.now() + "-" + (++counter) + "-" + Math.random().toString(36).slice(2, 8),
-    from: me, to: document.getElementById("to").value,
-    text: document.getElementById("text").value, time: Date.now()
-  };
-  ws.send(JSON.stringify(lastMsg));
-}
-function sendAgain() { if (lastMsg) ws.send(JSON.stringify(lastMsg)); }
-</script>""")
+# The phone page (Hassan). Added LAST so it never hides the addresses above.
+CLIENT_DIR = Path(__file__).resolve().parent.parent / "client"
+if CLIENT_DIR.exists():
+    app.mount("/", StaticFiles(directory=CLIENT_DIR, html=True), name="client")
