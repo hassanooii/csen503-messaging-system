@@ -14,10 +14,28 @@ def mk(i, frm, to):
     return {"id": str(uuid.uuid4()), "from": frm, "to": to, "text": f"hello {i}", "time": time.time()}
 
 
+async def login_header(name):
+    """The real server needs a session cookie on the WebSocket. The dev server has no
+    /api/login, so in that case we connect without one."""
+    async with httpx.AsyncClient(base_url=f"http://{BASE}") as c:
+        r = await c.post("/api/register", json={"username": name, "password": "testpass123"})
+        if r.status_code == 404:
+            return {}
+        r = await c.post("/api/login", json={"username": name, "password": "testpass123"})
+        return {"Cookie": "; ".join(f"{k}={v}" for k, v in c.cookies.items())} if r.status_code == 200 else {}
+
+
+def ws_connect(name, headers):
+    try:
+        return websockets.connect(f"ws://{BASE}/ws/{name}", additional_headers=headers)
+    except TypeError:                      # older websockets versions
+        return websockets.connect(f"ws://{BASE}/ws/{name}", extra_headers=headers)
+
+
 async def run_ws():
     lat, seen = [], set()
-    async with websockets.connect(f"ws://{BASE}/ws/ws_b") as b, \
-               websockets.connect(f"ws://{BASE}/ws/ws_a") as a:
+    hb, ha = await login_header("ws_b"), await login_header("ws_a")
+    async with ws_connect("ws_b", hb) as b, ws_connect("ws_a", ha) as a:
         async def sender():
             for i in range(N):
                 await a.send(json.dumps(mk(i, "ws_a", "ws_b"))); await asyncio.sleep(GAP)

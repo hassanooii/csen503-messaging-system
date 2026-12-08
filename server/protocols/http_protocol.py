@@ -13,7 +13,7 @@ from server.protocols.message import (ProtocolError, error_payload, maybe_await,
 router = APIRouter(prefix="/http")
 queues = {}        # user -> list of messages waiting for the next poll
 last_seen = {}     # user -> time of last poll
-IDLE_TIMEOUT = 30  # no poll for 30 s -> treat the phone as disconnected
+IDLE_TIMEOUT = 10  # no poll for 10 s -> treat the phone as disconnected (keeps the connection count accurate)
 
 
 def _bad(err):
