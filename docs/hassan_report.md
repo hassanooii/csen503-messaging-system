@@ -14,7 +14,7 @@
 - Encryption: the page calls `E2E.encrypt/decrypt`. A "Set or copy chat key" button imports the shared key, stored in `localStorage`; without the key messages show as locked.
 - Known limits: no group chat; encryption needs HTTPS on phones; clearing browser data loses the key.
 
-**Performance test: network conditions** (`tests/netprobe.html`)
+**Performance test: network conditions** (`client/netprobe.html`)
 - Setup: 1 phone, GET /, 50 samples per position, same hotspot, message size ~100 bytes.
 
 | Position | Distance / walls | Avg (ms) | p95 (ms) | Failed |
