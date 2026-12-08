@@ -1,6 +1,7 @@
 """Shared message format + validation (encapsulation). Used by BOTH protocols.
 
 Message: {"id": str, "from": str, "to": str, "text": str, "time": number}
+         (optional extra field "type": "chat", sent by the web page)
 Ack:     {"type": "ack", "id": str}
 Error:   {"type": "error", "code": str, "detail": str}   (sent back to the sender)
 """
@@ -9,6 +10,7 @@ import json
 
 MAX_TEXT = 5000  # large enough for base64 ciphertext from crypto.js
 FIELDS = {"id": str, "from": str, "to": str, "text": str}
+ALLOWED_TYPES = {"chat"}  # optional "type" field on a chat message
 
 
 class ProtocolError(Exception):
@@ -44,9 +46,11 @@ def validate_message(data, expected_sender=None):
     missing = [k for k in (*FIELDS, "time") if k not in data]
     if missing:
         raise ProtocolError("missing_field", f"Missing field(s): {', '.join(missing)}")
-    extra = set(data) - set(FIELDS) - {"time"}
+    extra = set(data) - set(FIELDS) - {"time", "type"}
     if extra:
         raise ProtocolError("unknown_field", f"Unknown field(s): {', '.join(sorted(extra))}")
+    if "type" in data and data["type"] not in ALLOWED_TYPES:
+        raise ProtocolError("bad_type", f"'type' must be one of {sorted(ALLOWED_TYPES)}")
     for key, typ in FIELDS.items():
         if not isinstance(data[key], typ) or not data[key].strip():
             raise ProtocolError("bad_field", f"'{key}' must be a non-empty string")
@@ -57,7 +61,10 @@ def validate_message(data, expected_sender=None):
         raise ProtocolError("too_long", f"'text' longer than {MAX_TEXT} characters")
     if expected_sender is not None and data["from"] != expected_sender:
         raise ProtocolError("sender_mismatch", "'from' does not match the connected user")
-    return {k: data[k] for k in (*FIELDS, "time")}
+    clean = {k: data[k] for k in (*FIELDS, "time")}
+    if "type" in data:
+        clean["type"] = data["type"]  # keep it so the receiver sees the same shape
+    return clean
 
 
 def validate_ack(data):
