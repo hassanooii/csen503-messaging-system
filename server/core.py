@@ -21,7 +21,8 @@ RATE_WINDOW = 5           # messages per second is averaged over this many secon
 # to that user (the protocol files provide it: WebSocket or HTTP queue).
 clients = {}
 
-# Messages sent but not yet acknowledged: username -> {message id -> message}
+# Unacknowledged message ids: username -> set of ids.
+# Only ids live here; the message text is always read from the database.
 pending = {}
 
 # Ids of messages the server already accepted (oldest are forgotten first)
@@ -72,11 +73,12 @@ def mark_processed(msg_id):
         processed.popitem(last=False)
 
 # ---------- Client table ----------
-def register_client(user, send_fn):
-    """Someone came online: add them to the table.
+async def register_client(user, send_fn):
+    """Someone came online: add them to the table, then give them what they missed.
     send_fn is an async function: await send_fn(message) delivers one message."""
     clients[user] = send_fn
     print(f"[+] {user} connected. Online now: {list(clients)}")
+    await deliver_pending(user)            # missed messages appear right away
 
 def remove_client(user, send_fn=None):
     """Someone left: remove them.
@@ -100,27 +102,71 @@ async def try_send(user, message):
         return False
 
 async def send_to(user, message):
-    """Save the message as 'pending', then try to deliver it now.
-    It stays pending until the user acknowledges it."""
-    pending.setdefault(user, {})[message["id"]] = message
+    """Remember that this message is unacknowledged, then try to deliver it now.
+    The database already holds the full copy (handle_message saves it first)."""
+    pending.setdefault(user, set()).add(message["id"])
     return await try_send(user, message)
 
 def acknowledge(user, msg_id):
-    """The receiver confirmed it: forget the saved copy."""
-    if pending.get(user, {}).pop(msg_id, None) is not None:
+    """The receiver confirmed it: stop resending it."""
+    ids = pending.get(user)
+    if ids and msg_id in ids:
+        ids.discard(msg_id)
+        if not ids:
+            del pending[user]
         print(f"[ok] {user} acknowledged message {msg_id}")
 
 async def deliver_pending(user):
-    """Send every unacknowledged message to this user."""
-    for message in list(pending.get(user, {}).values()):
+    """Send this user every message the database says is not yet acknowledged."""
+    try:
+        missed = await run_in_threadpool(storage.get_missed_messages, user)
+    except Exception as error:
+        print("database error while loading missed messages:", error)
+        return
+    if not missed:
+        pending.pop(user, None)            # nothing waiting: clear any stale entry
+        return
+    ids = pending.setdefault(user, set())
+    for message in missed:
+        ids.add(message["id"])
         if not await try_send(user, message):
-            break                         # offline or failed: stop, try later
+            break                          # offline or failed: stop, try later
 
 # ---------- Called by Bassem's protocol files ----------
 async def handle_message(msg):
     """A validated message arrived from a sender. Never raises, because a
     failure here must not close the sender's connection."""
     sender, msg_id = msg["from"], msg["id"]
+
+    # 1. Fast duplicate check (memory)
+    if already_processed(msg_id):
+        stats["duplicates_ignored"] += 1
+        print(f"[dup] ignored repeated message {msg_id} from {sender}")
+        return
+
+    # 2. Save to the database (runs in a thread so SQLite never blocks the server)
+    try:
+        is_new = await run_in_threadpool(storage.save_message, msg)
+    except ValueError as error:
+        # Not in the encrypted v1 format: tell the sender, do not deliver
+        await try_send(sender, {"type": "error", "code": "not_encrypted",
+                                "detail": str(error)})
+        return
+    except Exception as error:
+        print("database error:", error)
+        await try_send(sender, {"type": "error", "code": "server_error",
+                                "detail": "Message could not be saved."})
+        return
+
+    mark_processed(msg_id)
+    if not is_new:                     # the database already had this id (e.g. after a restart)
+        stats["duplicates_ignored"] += 1
+        print(f"[dup] ignored repeated message {msg_id} from {sender} (database)")
+        return
+
+    # 3. Count it and deliver it (type "chat" matches messages loaded from the database)
+    record_message()
+    await send_to(msg["to"], {**msg, "type": "chat"})
 
     # 1. Fast duplicate check (memory)
     if already_processed(msg_id):
@@ -167,9 +213,8 @@ async def resend_loop():
         await asyncio.sleep(RESEND_EVERY)
         try:
             for user in list(pending):
-                waiting = pending[user]
-                if waiting and user in clients:
-                    print(f"[~] resending {len(waiting)} unacknowledged message(s) to {user}")
+                if pending.get(user) and user in clients:
+                    print(f"[~] resending {len(pending[user])} unacknowledged message(s) to {user}")
                     await deliver_pending(user)
         except Exception as error:
             print("resend loop error:", error)   # never let this job die
