@@ -12,7 +12,7 @@ from pathlib import Path
 import websockets
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "ws://localhost:8000"
-CLIENT_COUNTS = [5, 10, 25, 50]   # how many fake clients in each run
+CLIENT_COUNTS = [5, 10, 25, 50, 100, 200]   # how many fake clients in each run
 MESSAGES_PER_CLIENT = 20          # messages each client sends
 SEND_EVERY = 0.1                  # seconds between one client's messages
 TEXT = "x" * 100                  # message size: 100 characters
