@@ -164,8 +164,12 @@ async def handle_message(msg):
         print(f"[dup] ignored repeated message {msg_id} from {sender} (database)")
         return
 
-    # 3. Count it and deliver it (type "chat" matches messages loaded from the database)
+    # 3. Count it, log it, deliver it
     record_message()
+    # The server only ever sees the encrypted text, so this is safe to print.
+    # (Shortened so a long message does not flood the terminal.)
+    shown = msg["text"] if len(msg["text"]) <= 80 else msg["text"][:80] + "..."
+    print(f"[msg] {sender} -> {msg['to']} id={msg_id} text={shown}")
     await send_to(msg["to"], {**msg, "type": "chat"})
 
     # 1. Fast duplicate check (memory)
@@ -208,10 +212,12 @@ async def handle_ack(user, msg_id):
         print("database error while acknowledging:", error)
 
 async def resend_loop():
-    """Background job: every few seconds, resend what is still unacknowledged."""
+    """Background job: every few seconds, resend what is still unacknowledged
+    and drop HTTP phones that stopped polling."""
     while True:
         await asyncio.sleep(RESEND_EVERY)
         try:
+            await http_protocol._purge_idle()          # remove silent HTTP phones
             for user in list(pending):
                 if pending.get(user) and user in clients:
                     print(f"[~] resending {len(pending[user])} unacknowledged message(s) to {user}")
