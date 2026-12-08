@@ -20,6 +20,8 @@ const seen = new Set();    // message ids already shown (no duplicates on screen
 const outbox = [];         // messages waiting for a connection (no loss on our side)
 let knownUsers = [];
 const keyStorageName = other => "chat-key:" + JSON.stringify([me, other]);
+const keyDialog = $("key-dialog");
+let keyPeer = null;
 
 async function conversationKey(other) {
   const value = localStorage.getItem(keyStorageName(other));
@@ -27,19 +29,44 @@ async function conversationKey(other) {
   return E2E.importSharedKey(value);
 }
 
-async function setChatKey() {
+function setChatKey() {
   const other = peer;
   if (!other) return;
+  keyPeer = other;
+  $("key-title").textContent = "Chat key for " + other;
+  $("key-value").value = localStorage.getItem(keyStorageName(other)) || "";
+  $("key-status").textContent = "";
+  keyDialog.showModal();
+}
+
+async function copyChatKey() {
+  const input = $("key-value");
+  if (!input.value.trim()) {
+    $("key-status").textContent = "Generate a key or paste one first.";
+    return;
+  }
   try {
+    await navigator.clipboard.writeText(input.value.trim());
+    $("key-status").textContent = "Copied. Share the key privately.";
+  } catch {
+    input.focus();
+    input.select();
+    $("key-status").textContent = "Copy the selected key.";
+  }
+}
+
+async function saveChatKey() {
+  const other = keyPeer;
+  if (!other) return;
+  const value = $("key-value").value.trim();
+  try {
+    await E2E.importSharedKey(value);
     const name = keyStorageName(other);
     const current = localStorage.getItem(name);
-    const value = window.prompt(
-      "Copy this key to share privately, or paste the key your chat partner gave you.",
-      current || E2E.generateSharedKey()
-    );
-    if (value === null) return;
-    await E2E.importSharedKey(value);
-    localStorage.setItem(name, value.trim());
+    if (current && current !== value &&
+        !window.confirm("Replacing the key can lock older messages. Replace it?")) return;
+    localStorage.setItem(name, value);
+    keyDialog.close();
     for (const item of chats[other] || []) {
       if (item.locked) seen.delete(item.id);
     }
@@ -47,9 +74,18 @@ async function setChatKey() {
     await loadHistory();
     if (peer === other) { toast("Chat with " + other); renderLog(); }
   } catch (error) {
-    toast(error.message);
+    $("key-status").textContent = error.message;
   }
 }
+
+$("key-generate").onclick = () => {
+  $("key-value").value = E2E.generateSharedKey();
+  $("key-status").textContent = "Copy the key, then save it for this chat.";
+};
+$("key-copy").onclick = copyChatKey;
+$("key-cancel").onclick = () => keyDialog.close();
+$("key-save").onclick = saveChatKey;
+keyDialog.addEventListener("close", () => { $("key-value").value = ""; keyPeer = null; });
 
 /* ---------- 2. transports ---------- */
 class WsTransport {                       // Protocol A
@@ -110,6 +146,7 @@ function useProtocol(name) {
 
 /* ---------- 3. auth + history ---------- */
 async function authCall(path) {
+  if (!globalThis.crypto?.subtle) return;
   const body = { username: $("u").value.trim(), password: $("p").value };
   if (!body.username || !body.password) return ($("auth-msg").textContent = "Enter a username and a password.");
   try {
@@ -261,7 +298,13 @@ $("btn-logout").onclick = async () => {
 window.addEventListener("online", () => transport && transport.reconnectNow());
 document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });
 // Restore the session after a refresh (Log out clears it).
-fetch("/api/session")
-  .then(response => response.ok ? response.json() : null)
-  .then(session => { if (session) return startSession(session.username); })
-  .catch(error => console.warn("Session unavailable", error));
+if (globalThis.crypto?.subtle) {
+  fetch("/api/session")
+    .then(response => response.ok ? response.json() : null)
+    .then(session => { if (session) return startSession(session.username); })
+    .catch(error => console.warn("Session unavailable", error));
+} else {
+  $("https-required").hidden = false;
+  $("btn-login").disabled = true;
+  $("btn-register").disabled = true;
+}
