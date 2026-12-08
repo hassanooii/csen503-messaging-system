@@ -18,6 +18,7 @@ BASE = "127.0.0.1:8000"
 N = 100
 OUTPUT = Path("tests/protocol_results.json")
 RUN = uuid.uuid4().hex[:8]
+SENT_AT = {}
 GAP, POLL = 0.02, 1.0   # send gap; HTTP poll interval (spec: ~1 s)
 
 
@@ -26,8 +27,10 @@ def mk(frm, to):
     # separately checks that real ciphertext decrypts correctly.
     nonce = base64.b64encode(os.urandom(12)).decode()
     body = base64.b64encode(os.urandom(144)).decode()
-    return {"type": "chat", "id": str(uuid.uuid4()), "from": frm, "to": to,
-            "text": f"v1.{nonce}.{body}", "time": time.time()}
+    message_id = str(uuid.uuid4())
+    SENT_AT[message_id] = time.perf_counter()
+    return {"type": "chat", "id": message_id, "from": frm, "to": to,
+            "text": f"v1.{nonce}.{body}", "time": int(time.time())}
 
 
 async def login(client, name):
@@ -65,7 +68,7 @@ async def run_ws():
                     m = json.loads(await asyncio.wait_for(b.recv(), 10))
                     if m["id"] not in seen:
                         seen.add(m["id"])
-                        lat.append(time.time() - m["time"])
+                        lat.append(time.perf_counter() - SENT_AT[m["id"]])
                     await b.send(json.dumps({"type": "ack", "id": m["id"]}))
                 total = time.monotonic() - t0
             await a.send("not json")
@@ -94,11 +97,11 @@ async def run_http():
             tasks.create_task(sender())
             while len(seen) < N and time.monotonic() - t0 < 60:
                 messages = (await b.get(poll_path)).raise_for_status().json()["messages"]
-                received_at = time.time()
+                received_at = time.perf_counter()
                 for m in messages:
                     if m["id"] not in seen:
                         seen.add(m["id"])
-                        lat.append(received_at - m["time"])
+                        lat.append(received_at - SENT_AT[m["id"]])
                     (await b.post(ack_path, json={"type": "ack", "id": m["id"]})).raise_for_status()
                 if len(seen) < N:
                     await asyncio.sleep(POLL)

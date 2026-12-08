@@ -2,3 +2,13 @@ __pycache__/
 *.pyc
 *.db
 .venv/
+
+# Local TLS material and SQLite databases, including journals
+*.pem
+*.key
+*.pfx
+*.sqlite
+*.sqlite3
+*.db-*
+*.sqlite-*
+*.sqlite3-*

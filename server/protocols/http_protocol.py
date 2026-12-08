@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from server import core
-from server.auth import require_user
+from server.auth import SESSION_COOKIE, require_user
 from server.protocols.message import ProtocolError, error_payload, validate_ack, validate_message
 
 router = APIRouter(prefix="/http")
@@ -21,25 +21,26 @@ def _bad(error):
     return JSONResponse(error_payload(error), status_code=status)
 
 
-async def _ensure_registered(user):
-    last_seen[user] = time.monotonic()
-    if user not in senders:
-        queue = queues[user] = {}
+async def _ensure_registered(user, session):
+    key = (user, session)
+    last_seen[key] = time.monotonic()
+    if key not in senders:
+        queue = queues[key] = {}
 
         async def send_fn(message):
             queue[message["id"]] = message
 
-        senders[user] = send_fn
-    if core.clients.get(user) is not senders[user]:
-        await core.register_client(user, senders[user])
+        senders[key] = send_fn
+    if senders[key] not in core.clients.get(user, ()):
+        await core.register_client(user, senders[key])
 
 
 async def _purge_idle():
     now = time.monotonic()
-    for user in [name for name, seen in last_seen.items() if now - seen > IDLE_TIMEOUT]:
-        core.remove_client(user, senders.pop(user))
-        queues.pop(user)
-        last_seen.pop(user)
+    for key in [key for key, seen in last_seen.items() if now - seen > IDLE_TIMEOUT]:
+        core.remove_client(key[0], senders.pop(key))
+        queues.pop(key)
+        last_seen.pop(key)
 
 
 async def _json(request):
@@ -60,12 +61,14 @@ async def send(request: Request, owner: str = Depends(require_user)):
 
 
 @router.get("/poll/{user}")
-async def poll(user: str, owner: str = Depends(require_user)):
+async def poll(user: str, request: Request, owner: str = Depends(require_user)):
     if user != owner:
         raise HTTPException(403, "That inbox belongs to another account.")
     await _purge_idle()
-    await _ensure_registered(user)
-    queue = queues[user]
+    session = request.cookies.get(SESSION_COOKIE)
+    await _ensure_registered(user, session)
+    key = (user, session)
+    queue = queues[key]
     messages = list(queue.values())
     queue.clear()
     return {"messages": messages}
@@ -80,6 +83,7 @@ async def ack(user: str, request: Request, owner: str = Depends(require_user)):
         await core.handle_ack(owner, receipt["id"])
     except ProtocolError as error:
         return _bad(error)
-    if owner in queues:
-        queues[owner].pop(receipt["id"], None)
+    for (user, _), queue in queues.items():
+        if user == owner:
+            queue.pop(receipt["id"], None)
     return {"status": "ok"}

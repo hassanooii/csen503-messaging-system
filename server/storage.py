@@ -161,6 +161,10 @@ def _check_encrypted_text(text):
     raise ValueError("Message text must use the v1 encrypted envelope.")
 
 
+class MessageConflict(ValueError):
+    pass
+
+
 def save_message(message, db_path=DB_PATH):
     """Save a message and return True if a new row was added."""
     values = (
@@ -180,6 +184,13 @@ def save_message(message, db_path=DB_PATH):
             """,
             values,
         )
+        if result.rowcount == 0:
+            existing = db.execute(
+                "SELECT id, sender, recipient, text, sent_at FROM messages WHERE id = ?",
+                (message["id"],),
+            ).fetchone()
+            if existing != values:
+                raise MessageConflict("Message ID already belongs to a different message.")
         db.commit()
         return result.rowcount == 1
 

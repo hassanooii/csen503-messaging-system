@@ -2,7 +2,7 @@
 # This is the MAIN app: run it with  python -m uvicorn server.core:app ...
 import asyncio
 import time
-from collections import OrderedDict, deque
+from collections import deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -15,19 +15,15 @@ from server import storage
 from server.protocols.message import ProtocolError
 
 RESEND_EVERY = 2          # seconds between resend rounds
-MAX_REMEMBERED = 100_000  # how many message ids the server remembers
 RATE_WINDOW = 5           # messages per second is averaged over this many seconds
 
-# The client table: username -> send_fn, a function that delivers ONE message
-# to that user (the protocol files provide it: WebSocket or HTTP queue).
+# The client table maps each account to the callbacks for its active devices.
 clients = {}
 
 # Unacknowledged message ids: username -> set of ids.
 # Only ids live here; the message text is always read from the database.
 pending = {}
 
-# Ids of messages the server already accepted (oldest are forgotten first)
-processed = OrderedDict()
 
 # ---------- Statistics ----------
 stats = {
@@ -53,7 +49,7 @@ def messages_per_second():
 def snapshot():
     """All the numbers the /stats page shows."""
     return {
-        "active_connections": len(clients),
+        "active_connections": sum(map(len, clients.values())),
         "online_users": sorted(clients),
         "total_messages": stats["total_messages"],
         "messages_per_second": messages_per_second(),
@@ -62,45 +58,38 @@ def snapshot():
         "uptime_seconds": int(time.monotonic() - stats["started"]),
     }
 
-# ---------- Duplicate detection ----------
-def already_processed(msg_id):
-    """Have we accepted a message with this id before?"""
-    return msg_id in processed
-
-def mark_processed(msg_id):
-    """Remember this id. Forget the oldest ones if the list gets too big."""
-    processed[msg_id] = True
-    if len(processed) > MAX_REMEMBERED:
-        processed.popitem(last=False)
-
 # ---------- Client table ----------
 async def register_client(user, send_fn):
     """Someone came online: add them to the table, then give them what they missed.
     send_fn is an async function: await send_fn(message) delivers one message."""
-    clients[user] = send_fn
+    clients.setdefault(user, set()).add(send_fn)
     print(f"[+] {user} connected. Online now: {list(clients)}")
     await deliver_pending(user)            # missed messages appear right away
 
-def remove_client(user, send_fn=None):
+def remove_client(user, send_fn):
     """Someone left: remove them.
     If send_fn is given, only remove the entry if the table still holds THAT
     one, so an old dead connection cannot delete a user who reconnected."""
-    if send_fn is None or clients.get(user) is send_fn:
-        if clients.pop(user, None) is not None:
-            print(f"[-] {user} disconnected. Online now: {list(clients)}")
+    connections = clients.get(user)
+    if connections is None:
+        return
+    connections.discard(send_fn)
+    if not connections:
+        clients.pop(user, None)
 
-# ---------- Sending ----------
+
 async def try_send(user, message):
-    """Deliver a message through the user's send_fn. True if it worked."""
-    send_fn = clients.get(user)
-    if send_fn is None:
-        return False                      # user is offline
-    try:
-        await send_fn(message)
-        return True
-    except Exception:
-        remove_client(user, send_fn)      # dead connection: clean up
-        return False
+    """Offer a message to each active connection for this account."""
+    async def deliver(send_fn):
+        try:
+            await send_fn(message)
+            return True
+        except Exception:
+            remove_client(user, send_fn)
+            return False
+
+    return any(await asyncio.gather(*(deliver(fn) for fn in tuple(clients.get(user, ())))))
+
 
 async def send_to(user, message):
     """Remember that this message is unacknowledged, then try to deliver it now.
@@ -138,12 +127,6 @@ async def handle_message(msg):
     """Save a validated message before the protocol confirms acceptance."""
     sender, msg_id = msg["from"], msg["id"]
 
-    # 1. Fast duplicate check (memory)
-    if already_processed(msg_id):
-        stats["duplicates_ignored"] += 1
-        print(f"[dup] ignored repeated message {msg_id} from {sender}")
-        return
-
     # 2. Save to the database (runs in a thread so SQLite never blocks the server)
     try:
         if not await run_in_threadpool(storage.user_exists, msg["to"], app.state.db_path):
@@ -152,12 +135,11 @@ async def handle_message(msg):
     except ProtocolError:
         raise
     except ValueError as error:
-        raise ProtocolError("not_encrypted", str(error)) from error
+        raise ProtocolError("message_conflict" if isinstance(error, storage.MessageConflict) else "not_encrypted", str(error)) from error
     except Exception as error:
         print("database error:", error)
         raise ProtocolError("server_error", "Message could not be saved.") from error
 
-    mark_processed(msg_id)
     if not is_new:                     # the database already had this id (e.g. after a restart)
         stats["duplicates_ignored"] += 1
         print(f"[dup] ignored repeated message {msg_id} from {sender} (database)")

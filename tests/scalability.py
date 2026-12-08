@@ -126,7 +126,7 @@ async def run_test(n, all_names, cookies):
         for k in range(MESSAGES_PER_CLIENT):
             msg_id = f"{name}-{k}-{random.randrange(10**9)}"
             msg = {"id": msg_id, "from": name, "to": target,
-                   "text": fake_encrypted_text(), "time": int(time.time() * 1000)}
+                   "text": fake_encrypted_text(), "time": int(time.time())}
             send_times[msg_id] = time.perf_counter()
             await ws.send(json.dumps(msg))
             await asyncio.sleep(SEND_EVERY)
@@ -157,7 +157,7 @@ async def run_test(n, all_names, cookies):
         "clients": n,
         "sent": total,
         "delivered": len(received),
-        "lost": total - len(received),
+        "not_observed": total - len(received),
         "avg_ms": round(statistics.mean(latencies), 1) if latencies else 0,
         "median_ms": round(statistics.median(latencies), 1) if latencies else 0,
         "p95_ms": round(p95, 1),
@@ -179,11 +179,11 @@ async def main():
         f"per client, {PLAINTEXT_SIZE} characters each (v1 encrypted format), ring pattern, "
         f"one message every {SEND_EVERY}s per client, all on one laptop.",
         "",
-        "| Clients | Sent | Delivered | Lost | Avg delay (ms) | Median (ms) | 95th percentile (ms) | Delivered per second |",
+        "| Clients | Sent | Delivered | Not observed by cutoff | Avg delay (ms) | Median (ms) | 95th percentile (ms) | Delivered per second |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
-        lines.append(f"| {r['clients']} | {r['sent']} | {r['delivered']} | {r['lost']} | "
+        lines.append(f"| {r['clients']} | {r['sent']} | {r['delivered']} | {r['not_observed']} | "
                      f"{r['avg_ms']} | {r['median_ms']} | {r['p95_ms']} | {r['per_second']} |")
     text = "\n".join(lines)
     print("\n" + text)
@@ -191,4 +191,5 @@ async def main():
     print("\nSaved to tests/scalability_results.md")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

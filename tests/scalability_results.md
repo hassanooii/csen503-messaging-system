@@ -1,10 +1,10 @@
 Setup: full server (login, SQLite storage, WebSocket), 20 messages per client, 100 characters each (v1 encrypted format), ring pattern, one message every 0.1s per client, all on one laptop.
 
-| Clients | Sent | Delivered | Lost | Avg delay (ms) | Median (ms) | 95th percentile (ms) | Delivered per second |
+| Clients | Sent | Delivered | Not observed by cutoff | Avg delay (ms) | Median (ms) | 95th percentile (ms) | Delivered per second |
 |---|---|---|---|---|---|---|---|
-| 5 | 100 | 100 | 0 | 311.3 | 202.4 | 1162.8 | 35.1 |
-| 10 | 200 | 188 | 12 | 1240.4 | 704.5 | 2999.6 | 36.2 |
-| 25 | 500 | 272 | 228 | 1856.1 | 1702.5 | 5216.6 | 38.6 |
-| 50 | 1000 | 288 | 712 | 2183.8 | 2032.4 | 5343.6 | 36.1 |
-| 100 | 2000 | 326 | 1674 | 2271.5 | 2205.5 | 4409.4 | 46.4 |
-| 200 | 4000 | 251 | 3749 | 2769.9 | 2669.2 | 6172.1 | 31.6 |
+| 5 | 100 | 100 | 0 | 52.1 | 49.4 | 84.1 | 48.7 |
+| 10 | 200 | 200 | 0 | 232.4 | 115.7 | 858.2 | 73.5 |
+| 25 | 500 | 500 | 0 | 1517.2 | 1055.7 | 4049.2 | 83.0 |
+| 50 | 1000 | 999 | 1 | 3323.2 | 2481.4 | 8670.4 | 84.8 |
+| 100 | 2000 | 1888 | 112 | 5895.9 | 5313.6 | 13771.2 | 110.0 |
+| 200 | 4000 | 2742 | 1258 | 8141.0 | 8026.5 | 14875.0 | 160.3 |

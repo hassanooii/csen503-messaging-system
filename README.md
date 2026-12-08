@@ -14,11 +14,13 @@ A chat app: one laptop is the server, each team member's phone is a client (mobi
 
 ## Run it
 1. Run `python -m pip install -r requirements.txt`.
-2. To test on the laptop, run `python -m uvicorn server.core:app --host 127.0.0.1 --port 8000` and open `http://localhost:8000`.
+2. To test on the laptop, run `python -m uvicorn server.core:app --host 127.0.0.1 --port 8000` and open `http://localhost:8000`. For phones, bind to `0.0.0.0` and use the HTTPS command in the linked walkthrough.
 3. Find the laptop IP (`ipconfig` on Windows, look for the IPv4 address of the Wi-Fi adapter).
 4. For encrypted chat on phones (same Wi-Fi or hotspot), serve the site over trusted HTTPS and open the HTTPS address on each phone.
 5. Create an account, log in, pick a user, and set the same shared key on both devices. The dropdown at the top switches Protocol A / B. See [Mamdouh's walkthrough](docs/mamdouh_walkthrough.md) for the key setup.
 6. Open `/stats` on the same server address to see live metrics.
+
+On Windows, allow inbound TCP port 8000 on the Private profile for the demo network. Verify each phone can open `https://<laptop-ip>:8000/stats` without a certificate warning. If the page is unreachable, check that the devices share the same hotspot and that client isolation is disabled. The [HTTPS walkthrough](docs/mamdouh_walkthrough.md) shows the certificate and Uvicorn options.
 
 ## Message format (shared contract)
 ```
@@ -44,8 +46,10 @@ Ack : {"type":"ack","id":"unique-id"}
 - Unsent messages wait in a browser outbox during a disconnect. The sender removes the entry after the server confirms that SQLite accepted it.
 - Messages are drawn with `textContent`, so Arabic, quotes, braces and `\n` appear exactly as typed.
 - Encryption hooks: `E2E.encrypt` before sending, `E2E.decrypt` after receiving (`client/crypto.js`).
+- Each active session can receive messages. A receipt confirms delivery for the recipient account. Devices that come online later can retrieve the full history.
+- The browser stores conversation keys and encrypted outbox entries in localStorage. Scripts running on the same origin can access them. This classroom app uses manual key sharing. Keep keys private, and use a trusted origin and browser.
 
 ## Tests
-Run `python -m unittest -v tests.test_integrated_chat tests.test_mamdouh_features` and `node --test tests/test_mamdouh_crypto.mjs`. The Python tests require `httpx`. Open `/netprobe.html` on the server address for Hassan's network test.
+Run `python -m pip install httpx`, then `python -m unittest discover -s tests -p "test_*.py"` and `node --test tests/test_*.mjs`. Open `/netprobe.html` on the server address for Hassan's network test.
 
 With the local server running, `python -m tests.test_protocols localhost:8000 100` compares the two protocols with 100 messages each. The benchmark creates test accounts, so run it against a test database.

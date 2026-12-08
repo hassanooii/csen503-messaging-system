@@ -1,5 +1,7 @@
 ## Phone interface and network setup (Hassan)
 
+The network measurements below come from the original phone probe. For current phone access over trusted HTTPS and the updated chat-key controls, see the [demo walkthrough](mamdouh_walkthrough.md).
+
 **Network setup**
 - Laptop runs the server on `0.0.0.0:8000`; phones join the same Wi-Fi/hotspot and open `http://<laptop-ip>:8000`.
 - No config on phones: only a URL. Windows firewall rule allows TCP 8000.

@@ -1,5 +1,7 @@
 # Server core and reliability (Mohamed)
 
+This is an earlier implementation record. For the current multi-connection design, SQLite identity checks, and measured results, see the [README](../README.md), [scalability run](../tests/scalability_results.md), and [team report](CSEN503-Team-Report.pdf).
+
 ## Design
 - **Stack:** Python 3, FastAPI, run by Uvicorn. The server runs on a laptop and listens on 0.0.0.0:8000, so phones on the same Wi-Fi can connect.
 - **Client table:** the dictionary `clients` maps each username to its open connection. Three functions are offered to the team: `register_client`, `remove_client`, `send_to`. The protocol files call them and keep no client lists of their own.

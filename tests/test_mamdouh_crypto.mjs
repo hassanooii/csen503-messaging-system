@@ -10,7 +10,7 @@ test("two devices with the same key can read the same authenticated message", as
   const sendingKey = await importSharedKey(shared);
   const receivingKey = await importSharedKey(shared);
   const wrongKey = await importSharedKey(generateSharedKey());
-  const text = "مرحبا Bob 👋";
+  const text = "مرحبا Bob 👋 \"quotes\" \\ slash\nnext line\ttab";
   const encrypted = await encrypt(text, sendingKey, message);
   assert.match(encrypted, /^v1\./);
   assert.equal(await decrypt(encrypted, receivingKey, message), text);

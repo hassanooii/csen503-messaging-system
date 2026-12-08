@@ -47,9 +47,13 @@ def validate_message(data, expected_sender=None):
     for key, typ in FIELDS.items():
         if not isinstance(data[key], typ) or not data[key].strip():
             raise ProtocolError("bad_field", f"'{key}' must be a non-empty string")
+    for field in ("id", "from", "to"):
+        limit = 100 if field == "id" else 32
+        if len(data[field]) > limit:
+            raise ProtocolError("too_long", f"'{field}' exceeds {limit} characters")
     t = data["time"]
-    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 <= t <= 2**53 - 1:
-        raise ProtocolError("bad_field", "'time' must be a finite nonnegative Unix timestamp")
+    if isinstance(t, bool) or not isinstance(t, int) or not 0 <= t <= 2**53 - 1:
+        raise ProtocolError("bad_field", "'time' must be a nonnegative integer in Unix seconds")
     if len(data["text"]) > MAX_TEXT:
         raise ProtocolError("too_long", f"'text' longer than {MAX_TEXT} characters")
     if expected_sender is not None and data["from"] != expected_sender:
@@ -62,7 +66,7 @@ def validate_message(data, expected_sender=None):
 
 def validate_ack(data):
     data = _to_dict(data)
-    if data.get("type") != "ack" or not isinstance(data.get("id"), str) or not data["id"]:
+    if data.get("type") != "ack" or not isinstance(data.get("id"), str) or not data["id"].strip() or len(data["id"]) > 100 or set(data) != {"type", "id"}:
         raise ProtocolError("bad_ack", 'Ack must be {"type":"ack","id":"<id>"}')
     return {"type": "ack", "id": data["id"]}
 
