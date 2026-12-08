@@ -18,9 +18,30 @@ python -m pip install -r requirements.txt
 python -m uvicorn tests.mamdouh_demo:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://localhost:8000** in two separate browser profiles, or in one normal window and one private window. Register Alice and Bob with separate usernames. Sign in and select the other person. On one device, use **Set or copy chat key** to generate a key, copy it, and confirm it. Paste the same key into that conversation on the other device. For a phone on the Wi-Fi network, serve the page over trusted HTTPS so browser encryption is available. Use the same key on a new device to unlock the saved conversation. Share keys privately with the chat partner.
+Open **http://localhost:8000** in two separate browser profiles, or in one normal window and one private window. Register Alice and Bob with separate usernames. Sign in and select the other person.
 
-Once both sessions are set up, close Bob's window, send a message from Alice, and reopen Bob's window. Check that the message appears once. Switch the protocol dropdown and repeat. The demo stores data in `server/mamdouh-demo.db`.
+## Set up HTTPS and keys before the phone demo
+
+Phone browsers need a trusted HTTPS address for Web Crypto. A phone opening the laptop’s plain HTTP address sees a message directing it to HTTPS. Use one stable address throughout rehearsal and grading, since browsers keep sessions and saved chat keys separately for each address.
+
+1. If the team has an HTTPS hostname and certificate that the phones already trust, use that hostname. For a LAN rehearsal with team-owned phones, [mkcert](https://github.com/FiloSottile/mkcert#mobile-devices) can generate a certificate for the laptop’s Wi-Fi IP. This option needs the local CA certificate to be trusted on each test phone beforehand. Confirm with the TA whether that setup is allowed. Use an already-trusted HTTPS host if the demo rules disallow certificate setup. A browser warning means the phone still needs a trusted certificate.
+2. For the mkcert option, run the following from the repo root after installing mkcert. Use the laptop's Wi-Fi IPv4 address from `ipconfig`. The certificate and private key stay outside the repo. Keep the server key and the CA key on the laptop.
+
+   ```powershell
+   $lanIp = Read-Host 'Laptop Wi-Fi IPv4 address'
+   $tlsDir = Join-Path $env:LOCALAPPDATA 'csen503-demo-tls'
+   New-Item -ItemType Directory -Force $tlsDir | Out-Null
+   $cert = Join-Path $tlsDir 'server.pem'
+   $key = Join-Path $tlsDir 'server-key.pem'
+   mkcert -cert-file $cert -key-file $key $lanIp localhost 127.0.0.1
+   python -m uvicorn server.core:app --host 0.0.0.0 --port 8000 --ssl-certfile $cert --ssl-keyfile $key
+   ```
+
+   For an approved mkcert rehearsal, `mkcert -CAROOT` prints the folder containing the public CA certificate, `rootCA.pem`. Follow the linked instructions for trusting that certificate on the test devices. Use `tests.mamdouh_demo:app` for a rehearsal against the standalone demo. On both phones, open `https://<laptop-ip>:8000`. If the laptop's Wi-Fi address changes, use a certificate that covers the new address.
+3. Before the timed demo, open the same conversation on both phones. Alice selects **Chat key → Generate → Copy → Save key**. Share the copied key privately with Bob. Bob opens **Chat key**, pastes it, and presses **Save key**. Repeat for each pair shown in the demo. Keep using the same key for each pair to read its history.
+4. Send one message in both directions. Then take Bob offline, send a new message from Alice, and bring Bob back online with his chat page still open. Confirm that it appears once without a refresh. Repeat for both protocols after the team server is integrated.
+
+The local demo stores data in `server/mamdouh-demo.db`.
 
 ```powershell
 python -m pip install httpx
