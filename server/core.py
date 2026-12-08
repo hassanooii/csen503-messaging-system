@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.concurrency import run_in_threadpool
 
 from server import storage
 
@@ -114,6 +115,51 @@ async def deliver_pending(user):
     for message in list(pending.get(user, {}).values()):
         if not await try_send(user, message):
             break                         # offline or failed: stop, try later
+
+# ---------- Called by Bassem's protocol files ----------
+async def handle_message(msg):
+    """A validated message arrived from a sender. Never raises, because a
+    failure here must not close the sender's connection."""
+    sender, msg_id = msg["from"], msg["id"]
+
+    # 1. Fast duplicate check (memory)
+    if already_processed(msg_id):
+        stats["duplicates_ignored"] += 1
+        print(f"[dup] ignored repeated message {msg_id} from {sender}")
+        return
+
+    # 2. Save to the database (runs in a thread so SQLite never blocks the server)
+    try:
+        is_new = await run_in_threadpool(storage.save_message, msg)
+    except ValueError as error:
+        # Not in the encrypted v1 format: tell the sender, do not deliver
+        await try_send(sender, {"type": "error", "code": "not_encrypted",
+                                "detail": str(error)})
+        return
+    except Exception as error:
+        print("database error:", error)
+        await try_send(sender, {"type": "error", "code": "server_error",
+                                "detail": "Message could not be saved."})
+        return
+
+    mark_processed(msg_id)
+    if not is_new:                     # the database already had this id (e.g. after a restart)
+        stats["duplicates_ignored"] += 1
+        print(f"[dup] ignored repeated message {msg_id} from {sender} (database)")
+        return
+
+    # 3. Count it and deliver it
+    record_message()
+    await send_to(msg["to"], msg)
+
+
+async def handle_ack(user, msg_id):
+    """The receiver confirmed a message: forget the memory copy and tell the database."""
+    acknowledge(user, msg_id)
+    try:
+        await run_in_threadpool(storage.mark_delivered, user, msg_id)
+    except Exception as error:
+        print("database error while acknowledging:", error)
 
 async def resend_loop():
     """Background job: every few seconds, resend what is still unacknowledged."""
