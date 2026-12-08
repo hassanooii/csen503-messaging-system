@@ -15,9 +15,18 @@ MESSAGE_COLUMNS = """'chat' AS type, id, sender AS "from", recipient AS "to",
                      text, sent_at AS time"""
 
 
+def _connect(db_path):
+    """Open a connection tuned for many small writes (WAL = fast commits)."""
+    db = sqlite3.connect(db_path, timeout=10)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
+    db.execute("PRAGMA busy_timeout=5000")
+    return db
+
+
 def init_db(db_path=DB_PATH):
     """Create the database tables when the server starts."""
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         db.execute("""
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -63,7 +72,7 @@ def register_user(username, password, db_path=DB_PATH):
     """Create an account and return False if the username is taken."""
     salt = secrets.token_bytes(16)
     password_hash = _hash_password(password, salt)
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         result = db.execute(
             """
             INSERT INTO users (username, password_salt, password_hash)
@@ -78,7 +87,7 @@ def register_user(username, password, db_path=DB_PATH):
 
 def verify_password(username, password, db_path=DB_PATH):
     """Return whether the password matches the account."""
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         account = db.execute(
             "SELECT password_salt, password_hash FROM users WHERE username = ?",
             (username,),
@@ -104,7 +113,7 @@ def login_user(username, password, db_path=DB_PATH):
         return None
     token = secrets.token_urlsafe(32)
     now = int(time.time())
-    with closing(sqlite3.connect(db_path)) as db, db:
+    with closing(_connect(db_path)) as db, db:
         db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
         db.execute(
             "INSERT INTO sessions (token_hash, username, expires_at) VALUES (?, ?, ?)",
@@ -117,7 +126,7 @@ def session_user(token, db_path=DB_PATH):
     """Return the account that owns the token if the session is still valid."""
     if not token:
         return None
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         row = db.execute(
             "SELECT username FROM sessions WHERE token_hash = ? AND expires_at > ?",
             (_token_hash(token), int(time.time())),
@@ -127,12 +136,12 @@ def session_user(token, db_path=DB_PATH):
 
 def end_session(token, db_path=DB_PATH):
     if token:
-        with closing(sqlite3.connect(db_path)) as db, db:
+        with closing(_connect(db_path)) as db, db:
             db.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
 
 
 def list_users(db_path=DB_PATH):
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         return [row[0] for row in db.execute("SELECT username FROM users ORDER BY username")]
 
 
@@ -161,7 +170,7 @@ def save_message(message, db_path=DB_PATH):
         message["time"],
     )
     _check_encrypted_text(message["text"])
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         result = db.execute(
             """
             INSERT INTO messages (id, sender, recipient, text, sent_at)
@@ -186,7 +195,7 @@ def get_missed_messages(username, db_path=DB_PATH):
 
 def _read_messages(condition, values, db_path):
     # Only the fixed conditions above become SQL. User values fill the placeholders.
-    with closing(sqlite3.connect(db_path)) as db:
+    with closing(_connect(db_path)) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(
             f"SELECT {MESSAGE_COLUMNS} FROM messages WHERE {condition} ORDER BY sent_at, id",
@@ -197,7 +206,7 @@ def _read_messages(condition, values, db_path):
 
 def mark_delivered(username, message_id, db_path=DB_PATH):
     """Record the receipt if it came from the recipient, once per message."""
-    with closing(sqlite3.connect(db_path)) as db, db:
+    with closing(_connect(db_path)) as db, db:
         result = db.execute(
             """
             UPDATE messages SET acknowledged = 1

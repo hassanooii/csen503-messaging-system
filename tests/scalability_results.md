@@ -1,10 +1,10 @@
-Setup: WebSocket, 20 messages per client, 100 characters each, ring pattern, one message every 0.1s per client, all on one laptop.
+Setup: full server (login, SQLite storage, WebSocket), 20 messages per client, 100 characters each (v1 encrypted format), ring pattern, one message every 0.1s per client, all on one laptop.
 
 | Clients | Sent | Delivered | Lost | Avg delay (ms) | Median (ms) | 95th percentile (ms) | Delivered per second |
 |---|---|---|---|---|---|---|---|
-| 5 | 100 | 100 | 0 | 1.1 | 1.1 | 1.8 | 47.6 |
-| 10 | 200 | 200 | 0 | 1.5 | 1.4 | 2.1 | 94.8 |
-| 25 | 500 | 500 | 0 | 3.2 | 3.3 | 4.3 | 236.3 |
-| 50 | 1000 | 1000 | 0 | 6.1 | 5.5 | 8.7 | 480.2 |
-| 100 | 2000 | 2000 | 0 | 12.2 | 11.2 | 18.4 | 952.1 |
-| 200 | 4000 | 4000 | 0 | 20.4 | 20.6 | 31.4 | 1873.4 |
+| 5 | 100 | 100 | 0 | 311.3 | 202.4 | 1162.8 | 35.1 |
+| 10 | 200 | 188 | 12 | 1240.4 | 704.5 | 2999.6 | 36.2 |
+| 25 | 500 | 272 | 228 | 1856.1 | 1702.5 | 5216.6 | 38.6 |
+| 50 | 1000 | 288 | 712 | 2183.8 | 2032.4 | 5343.6 | 36.1 |
+| 100 | 2000 | 326 | 1674 | 2271.5 | 2205.5 | 4409.4 | 46.4 |
+| 200 | 4000 | 251 | 3749 | 2769.9 | 2669.2 | 6172.1 | 31.6 |

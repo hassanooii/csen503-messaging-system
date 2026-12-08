@@ -172,36 +172,6 @@ async def handle_message(msg):
     print(f"[msg] {sender} -> {msg['to']} id={msg_id} text={shown}")
     await send_to(msg["to"], {**msg, "type": "chat"})
 
-    # 1. Fast duplicate check (memory)
-    if already_processed(msg_id):
-        stats["duplicates_ignored"] += 1
-        print(f"[dup] ignored repeated message {msg_id} from {sender}")
-        return
-
-    # 2. Save to the database (runs in a thread so SQLite never blocks the server)
-    try:
-        is_new = await run_in_threadpool(storage.save_message, msg)
-    except ValueError as error:
-        # Not in the encrypted v1 format: tell the sender, do not deliver
-        await try_send(sender, {"type": "error", "code": "not_encrypted",
-                                "detail": str(error)})
-        return
-    except Exception as error:
-        print("database error:", error)
-        await try_send(sender, {"type": "error", "code": "server_error",
-                                "detail": "Message could not be saved."})
-        return
-
-    mark_processed(msg_id)
-    if not is_new:                     # the database already had this id (e.g. after a restart)
-        stats["duplicates_ignored"] += 1
-        print(f"[dup] ignored repeated message {msg_id} from {sender} (database)")
-        return
-
-    # 3. Count it and deliver it
-    record_message()
-    await send_to(msg["to"], msg)
-
 
 async def handle_ack(user, msg_id):
     """The receiver confirmed a message: forget the memory copy and tell the database."""
