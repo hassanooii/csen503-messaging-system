@@ -1,16 +1,31 @@
 # core.py - the server core (Mohamed's part)
 import asyncio
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
-RESEND_EVERY = 2   # seconds between resend rounds
+RESEND_EVERY = 2          # seconds between resend rounds
+MAX_REMEMBERED = 100_000  # how many message ids the server remembers
 
 # The client table: username -> that user's open connection
 clients = {}
 
 # Messages sent but not yet acknowledged: username -> {message id -> message}
 pending = {}
+
+# Ids of messages the server already accepted (oldest are forgotten first)
+processed = OrderedDict()
+
+def already_processed(msg_id):
+    """Have we accepted a message with this id before?"""
+    return msg_id in processed
+
+def mark_processed(msg_id):
+    """Remember this id. Forget the oldest ones if the list gets too big."""
+    processed[msg_id] = True
+    if len(processed) > MAX_REMEMBERED:
+        processed.popitem(last=False)
 
 def register_client(user, websocket):
     """Someone came online: add them to the table."""
@@ -42,7 +57,7 @@ async def send_to(user, message):
     return await try_send(user, message)
 
 def acknowledge(user, msg_id):
-    """The user confirmed receipt: forget the saved copy."""
+    """The receiver confirmed it: forget the saved copy."""
     if pending.get(user, {}).pop(msg_id, None) is not None:
         print(f"[ok] {user} acknowledged message {msg_id}")
 
@@ -77,11 +92,12 @@ app = FastAPI(lifespan=lifespan)
 def home():
     return {"status": "server is running"}
 
-# TEMPORARY: who is online and how many messages are waiting for each user
+# TEMPORARY: who is online, what is waiting, how many ids are remembered
 @app.get("/online")
 def online():
     return {"online": list(clients),
-            "pending": {u: len(m) for u, m in pending.items() if m}}
+            "pending": {u: len(m) for u, m in pending.items() if m},
+            "remembered_ids": len(processed)}
 
 # TEMPORARY door for testing. Bassem's protocol files replace this later
 # and call register_client / remove_client / send_to.
@@ -98,15 +114,26 @@ async def test_socket(websocket: WebSocket, user: str):
                     acknowledge(user, message.get("id"))
                     continue
                 recipient = message["to"]
-                message["id"]                  # must exist (error if missing)
+                msg_id = message["id"]
+                if not isinstance(recipient, str) or not isinstance(msg_id, str):
+                    raise ValueError("'to' and 'id' must be text")
             except WebSocketDisconnect:
                 raise                          # a real disconnect: handled below
             except Exception:
                 await websocket.send_json(
                     {"type": "error",
-                     "error": "Bad message: need JSON with 'id' and 'to'"})
+                     "error": "Bad message: need JSON with text fields 'id' and 'to'"})
                 continue
+
+            if already_processed(msg_id):
+                # Same id again: do NOT route it twice, but confirm again
+                print(f"[dup] ignored repeated message {msg_id} from {user}")
+                await try_send(user, {"type": "ack", "id": msg_id})
+                continue
+
+            mark_processed(msg_id)
             await send_to(recipient, message)
+            await try_send(user, {"type": "ack", "id": msg_id})   # tell the sender
     except Exception:
         pass                                   # any problem ends only THIS user's loop
     finally:
@@ -118,35 +145,43 @@ def test_page():
     return HTMLResponse("""
 <h3>Test page (temporary)</h3>
 Your name: <input id="me"> <button onclick="join()">Join</button>
-<button onclick="leave()">Leave</button>
-<label><input type="checkbox" id="noack"> don't send acks (to test resending)</label>
+<button onclick="leave()">Leave</button><br>
+<label><input type="checkbox" id="noack"> don't send acks (to test resending)</label><br>
+<label><input type="checkbox" id="nofilter"> show every copy (turn off this page's duplicate filter)</label>
 <br><br>
 Send to: <input id="to"> Text: <input id="text">
 <button onclick="sendMsg()">Send</button>
+<button onclick="sendAgain()">Send the same message again</button>
 <pre id="log"></pre>
 <script>
-let ws;
+let ws, lastMsg, counter = 0;
 const seen = new Set();
 function show(t) { document.getElementById("log").textContent += t + "\\n"; }
 function join() {
   ws = new WebSocket("ws://" + location.host + "/ws/" + document.getElementById("me").value);
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
+    if (m.type === "ack") { show("[server got it] " + m.id); return; }
     if (m.type) { show("[" + m.type + "] " + (m.error || "")); return; }
     if (!document.getElementById("noack").checked) {
       ws.send(JSON.stringify({type: "ack", id: m.id}));
     }
-    if (seen.has(m.id)) return;
-    seen.add(m.id);
+    if (!document.getElementById("nofilter").checked) {
+      if (seen.has(m.id)) return;
+      seen.add(m.id);
+    }
     show(m.from + ": " + m.text);
   };
 }
 function leave() { ws.close(); }
 function sendMsg() {
-  ws.send(JSON.stringify({
-    id: String(Date.now()), from: document.getElementById("me").value,
-    to: document.getElementById("to").value,
+  const me = document.getElementById("me").value;
+  lastMsg = {
+    id: me + "-" + Date.now() + "-" + (++counter) + "-" + Math.random().toString(36).slice(2, 8),
+    from: me, to: document.getElementById("to").value,
     text: document.getElementById("text").value, time: Date.now()
-  }));
+  };
+  ws.send(JSON.stringify(lastMsg));
 }
+function sendAgain() { if (lastMsg) ws.send(JSON.stringify(lastMsg)); }
 </script>""")
