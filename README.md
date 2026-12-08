@@ -44,4 +44,4 @@ Ack : {"type":"ack","id":"unique-id"}
 - Encryption hooks: `E2E.encrypt` before sending, `E2E.decrypt` after receiving (`client/crypto.js`).
 
 ## Tests
-Each person keeps their test in `tests/`. Hassan: `tests/netprobe.html` (open `http://<ip>:8000/tests/netprobe.html`).
+Each person keeps their test in `tests/`. Hassan: `tests/netprobe.html` (open `http://<ip>:8000/netprobe.html`).

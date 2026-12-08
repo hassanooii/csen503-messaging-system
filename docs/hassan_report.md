@@ -10,10 +10,12 @@
 - Protocol switch (A: WebSocket, B: HTTP polling) swaps one transport class.
 - Duplicates ignored by message id; every received message acked; unsent messages kept in an outbox.
 - Auto reconnect with backoff and on `online` event (reloading history on reconnect), so missed messages arrive without refresh.
-- Known limits: no group chat; username and active peer are kept in `localStorage` across page reloads, but without a cryptographic session token yet.
+- Login uses an HTTP-only session cookie issued by the server; the page only remembers the last open chat in `localStorage`.
+- Encryption: the page calls `E2E.encrypt/decrypt`. A "Set or copy chat key" button imports the shared key, stored in `localStorage`; without the key messages show as locked.
+- Known limits: no group chat; encryption needs HTTPS on phones; clearing browser data loses the key.
 
 **Performance test: network conditions** (`tests/netprobe.html`)
-- Setup: 1 phone, GET /api/users, 50 samples per position, same hotspot, message size ~100 bytes.
+- Setup: 1 phone, GET /, 50 samples per position, same hotspot, message size ~100 bytes.
 
 | Position | Distance / walls | Avg (ms) | p95 (ms) | Failed |
 |---|---|---|---|---|
