@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections import OrderedDict, deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
 
 from server import storage
+from server.protocols.message import ProtocolError
 
 RESEND_EVERY = 2          # seconds between resend rounds
 MAX_REMEMBERED = 100_000  # how many message ids the server remembers
@@ -119,7 +120,7 @@ def acknowledge(user, msg_id):
 async def deliver_pending(user):
     """Send this user every message the database says is not yet acknowledged."""
     try:
-        missed = await run_in_threadpool(storage.get_missed_messages, user)
+        missed = await run_in_threadpool(storage.get_missed_messages, user, app.state.db_path)
     except Exception as error:
         print("database error while loading missed messages:", error)
         return
@@ -134,8 +135,7 @@ async def deliver_pending(user):
 
 # ---------- Called by Bassem's protocol files ----------
 async def handle_message(msg):
-    """A validated message arrived from a sender. Never raises, because a
-    failure here must not close the sender's connection."""
+    """Save a validated message before the protocol confirms acceptance."""
     sender, msg_id = msg["from"], msg["id"]
 
     # 1. Fast duplicate check (memory)
@@ -146,17 +146,16 @@ async def handle_message(msg):
 
     # 2. Save to the database (runs in a thread so SQLite never blocks the server)
     try:
-        is_new = await run_in_threadpool(storage.save_message, msg)
+        if not await run_in_threadpool(storage.user_exists, msg["to"], app.state.db_path):
+            raise ProtocolError("unknown_recipient", "Recipient does not exist.")
+        is_new = await run_in_threadpool(storage.save_message, msg, app.state.db_path)
+    except ProtocolError:
+        raise
     except ValueError as error:
-        # Not in the encrypted v1 format: tell the sender, do not deliver
-        await try_send(sender, {"type": "error", "code": "not_encrypted",
-                                "detail": str(error)})
-        return
+        raise ProtocolError("not_encrypted", str(error)) from error
     except Exception as error:
         print("database error:", error)
-        await try_send(sender, {"type": "error", "code": "server_error",
-                                "detail": "Message could not be saved."})
-        return
+        raise ProtocolError("server_error", "Message could not be saved.") from error
 
     mark_processed(msg_id)
     if not is_new:                     # the database already had this id (e.g. after a restart)
@@ -175,11 +174,12 @@ async def handle_message(msg):
 
 async def handle_ack(user, msg_id):
     """The receiver confirmed a message: forget the memory copy and tell the database."""
-    acknowledge(user, msg_id)
     try:
-        await run_in_threadpool(storage.mark_delivered, user, msg_id)
+        await run_in_threadpool(storage.mark_delivered, user, msg_id, app.state.db_path)
     except Exception as error:
         print("database error while acknowledging:", error)
+        raise ProtocolError("server_error", "Receipt could not be saved.") from error
+    acknowledge(user, msg_id)
 
 async def resend_loop():
     """Background job: every few seconds, resend what is still unacknowledged
@@ -198,10 +198,14 @@ async def resend_loop():
 # ---------- The app ----------
 @asynccontextmanager
 async def lifespan(app):
-    storage.init_db(app.state.db_path)           # create the database tables
+    await run_in_threadpool(storage.init_db, app.state.db_path)
     task = asyncio.create_task(resend_loop())    # start the background job
-    yield
-    task.cancel()                                # stop it when the server stops
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 app = FastAPI(lifespan=lifespan)
 app.state.db_path = storage.DB_PATH              # auth.py reads the path from here

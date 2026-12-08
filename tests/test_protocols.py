@@ -1,71 +1,111 @@
 """Bassem's test: WebSocket vs HTTP polling. Needs a running server.
   pip install httpx websockets
-  python tests/test_protocols.py [host:port] [N]
+  python tests/test_protocols.py [host:port] [N] [output.json]
 Sender and receiver run on this machine, so one clock measures latency."""
-import asyncio, json, statistics, sys, time, uuid
+import asyncio
+import base64
+import json
+import os
+import statistics
+import sys
+import time
+import uuid
+from pathlib import Path
+
 import httpx, websockets
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:8000"
-N = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+BASE = "127.0.0.1:8000"
+N = 100
+OUTPUT = Path("tests/protocol_results.json")
+RUN = uuid.uuid4().hex[:8]
 GAP, POLL = 0.02, 1.0   # send gap; HTTP poll interval (spec: ~1 s)
 
 
-def mk(i, frm, to):
-    return {"id": str(uuid.uuid4()), "from": frm, "to": to, "text": f"hello {i}", "time": time.time()}
+def mk(frm, to):
+    # The benchmark measures transport using a fixed payload size. The crypto test
+    # separately checks that real ciphertext decrypts correctly.
+    nonce = base64.b64encode(os.urandom(12)).decode()
+    body = base64.b64encode(os.urandom(144)).decode()
+    return {"type": "chat", "id": str(uuid.uuid4()), "from": frm, "to": to,
+            "text": f"v1.{nonce}.{body}", "time": time.time()}
 
 
-async def login_header(name):
-    """The real server needs a session cookie on the WebSocket. The dev server has no
-    /api/login, so in that case we connect without one."""
-    async with httpx.AsyncClient(base_url=f"http://{BASE}") as c:
-        r = await c.post("/api/register", json={"username": name, "password": "testpass123"})
-        if r.status_code == 404:
-            return {}
-        r = await c.post("/api/login", json={"username": name, "password": "testpass123"})
-        return {"Cookie": "; ".join(f"{k}={v}" for k, v in c.cookies.items())} if r.status_code == 200 else {}
+async def login(client, name):
+    credentials = {"username": name, "password": uuid.uuid4().hex}
+    (await client.post("/api/register", json=credentials)).raise_for_status()
+    (await client.post("/api/login", json=credentials)).raise_for_status()
 
 
-def ws_connect(name, headers):
-    try:
-        return websockets.connect(f"ws://{BASE}/ws/{name}", additional_headers=headers)
-    except TypeError:                      # older websockets versions
-        return websockets.connect(f"ws://{BASE}/ws/{name}", extra_headers=headers)
+def ws_connect(name, client):
+    request = client.build_request("GET", f"/ws/{name}")
+    return websockets.connect(f"ws://{BASE}/ws/{name}", additional_headers={"Cookie": request.headers["Cookie"]})
 
 
 async def run_ws():
     lat, seen = [], set()
-    hb, ha = await login_header("ws_b"), await login_header("ws_a")
-    async with ws_connect("ws_b", hb) as b, ws_connect("ws_a", ha) as a:
-        async def sender():
-            for i in range(N):
-                await a.send(json.dumps(mk(i, "ws_a", "ws_b"))); await asyncio.sleep(GAP)
-        t0 = time.time(); task = asyncio.create_task(sender())
-        while len(seen) < N:
-            m = json.loads(await asyncio.wait_for(b.recv(), 10))
-            await b.send(json.dumps({"type": "ack", "id": m["id"]}))
-            if m["id"] not in seen:
-                seen.add(m["id"]); lat.append(time.time() - m["time"])
-        total = time.time() - t0; await task
-        await a.send("not json"); err = json.loads(await a.recv())   # error handling check
+    sender_name, receiver_name = f"ws_a_{RUN}", f"ws_b_{RUN}"
+    async with (httpx.AsyncClient(base_url=f"http://{BASE}") as sender_client,
+                httpx.AsyncClient(base_url=f"http://{BASE}") as receiver_client):
+        await login(sender_client, sender_name)
+        await login(receiver_client, receiver_name)
+        async with ws_connect(receiver_name, receiver_client) as b, ws_connect(sender_name, sender_client) as a:
+            async def sender():
+                for _ in range(N):
+                    message = mk(sender_name, receiver_name)
+                    await a.send(json.dumps(message))
+                    accepted = json.loads(await asyncio.wait_for(a.recv(), 10))
+                    if accepted != {"type": "ack", "id": message["id"]}:
+                        raise RuntimeError(accepted)
+                    await asyncio.sleep(GAP)
+
+            t0 = time.monotonic()
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(sender())
+                while len(seen) < N:
+                    m = json.loads(await asyncio.wait_for(b.recv(), 10))
+                    if m["id"] not in seen:
+                        seen.add(m["id"])
+                        lat.append(time.time() - m["time"])
+                    await b.send(json.dumps({"type": "ack", "id": m["id"]}))
+                total = time.monotonic() - t0
+            await a.send("not json")
+            err = json.loads(await a.recv())
     return lat, total, err
 
 
 async def run_http():
     lat, seen = [], set()
-    async with httpx.AsyncClient(base_url=f"http://{BASE}/http") as c:
-        await c.get("/poll/http_b")                                  # register receiver
+    sender_name, receiver_name = f"http_a_{RUN}", f"http_b_{RUN}"
+    async with (httpx.AsyncClient(base_url=f"http://{BASE}") as a,
+                httpx.AsyncClient(base_url=f"http://{BASE}") as b):
+        await login(a, sender_name)
+        await login(b, receiver_name)
+        poll_path = f"/http/poll/{receiver_name}"
+        ack_path = f"/http/ack/{receiver_name}"
+        (await b.get(poll_path)).raise_for_status()
+
         async def sender():
-            for i in range(N):
-                await c.post("/send", json=mk(i, "http_a", "http_b")); await asyncio.sleep(GAP)
-        t0 = time.time(); task = asyncio.create_task(sender())
-        while len(seen) < N and time.time() - t0 < 60:
-            for m in (await c.get("/poll/http_b")).json()["messages"]:
-                await c.post("/ack/http_b", json={"type": "ack", "id": m["id"]})
-                if m["id"] not in seen:
-                    seen.add(m["id"]); lat.append(time.time() - m["time"])
-            await asyncio.sleep(POLL)
-        total = time.time() - t0; await task
-        err = (await c.post("/send", json={"id": "x"})).json()      # error handling check
+            for _ in range(N):
+                (await a.post("/http/send", json=mk(sender_name, receiver_name))).raise_for_status()
+                await asyncio.sleep(GAP)
+
+        t0 = time.monotonic()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(sender())
+            while len(seen) < N and time.monotonic() - t0 < 60:
+                messages = (await b.get(poll_path)).raise_for_status().json()["messages"]
+                received_at = time.time()
+                for m in messages:
+                    if m["id"] not in seen:
+                        seen.add(m["id"])
+                        lat.append(received_at - m["time"])
+                    (await b.post(ack_path, json={"type": "ack", "id": m["id"]})).raise_for_status()
+                if len(seen) < N:
+                    await asyncio.sleep(POLL)
+            total = time.monotonic() - t0
+        if len(seen) != N:
+            raise RuntimeError(f"HTTP delivered {len(seen)} of {N} messages")
+        err = (await a.post("/http/send", json={"id": "x"})).json()
     return lat, total, err
 
 
@@ -81,6 +121,13 @@ async def main():
     for name, fn in (("WebSocket", run_ws), ("HTTP polling", run_http)):
         lat, total, err = await fn()
         res.append(stats(name, lat, total)); print(res[-1], "| error sample:", err)
-    json.dump(res, open("tests/protocol_results.json", "w"), indent=2)
+    OUTPUT.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        BASE = sys.argv[1]
+    if len(sys.argv) > 2:
+        N = int(sys.argv[2])
+    if len(sys.argv) > 3:
+        OUTPUT = Path(sys.argv[3])
+    asyncio.run(main())

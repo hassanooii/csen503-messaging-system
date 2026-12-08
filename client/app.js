@@ -13,10 +13,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 // Protocol B addresses live in ONE place, so changing them later is a one-place edit.
 const HTTP_API = {
-  send: "/send",
-  ack:  user => "/ack",
-  poll: user => `/poll/${encodeURIComponent(user)}`,
-  messages: data => Array.isArray(data) ? data : data.messages,  // accepts [...] or {"messages":[...]}
+  send: "/http/send",
+  ack: user => `/http/ack/${encodeURIComponent(user)}`,
+  poll: user => `/http/poll/${encodeURIComponent(user)}`,
 };
 
 /* ---------- 1. state ---------- */
@@ -96,53 +95,113 @@ keyDialog.addEventListener("close", () => { $("key-value").value = ""; keyPeer =
 
 /* ---------- 2. transports ---------- */
 class WsTransport {                       // Protocol A
+  pendingSends = new Map();
+
   start() { this.stopped = false; this.retry = 500; this.open(); }
   open() {
+    if (this.stopped) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    this.ws = new WebSocket(`${scheme}://${location.host}/ws/${encodeURIComponent(me)}`);
-    this.ws.onopen = () => { this.retry = 500; setStatus(true); loadHistory(); flushOutbox(); };
-    this.ws.onmessage = e => { try { handleIncoming(JSON.parse(e.data)); } catch (err) { console.error(err); } };
-    this.ws.onclose = () => {             // auto-reconnect with backoff (offline sync starts on server side)
-      setStatus(false);
-      if (!this.stopped) setTimeout(() => this.open(), this.retry = Math.min(this.retry * 2, 4000));
+    const socket = this.ws = new WebSocket(`${scheme}://${location.host}/ws/${encodeURIComponent(me)}`);
+    socket.onopen = () => {
+      if (this.stopped || this.ws !== socket) return;
+      this.retry = 500; setStatus(true); loadHistory(); flushOutbox();
     };
-    this.ws.onerror = () => this.ws.close();
+    socket.onmessage = event => {
+      if (this.stopped || this.ws !== socket) return;
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      const complete = this.pendingSends.get(message.id);
+      if (complete && (message.type === "ack" || message.type === "error")) {
+        complete(message);
+      } else {
+        handleIncoming(message);
+      }
+    };
+    socket.onclose = () => {
+      if (this.stopped || this.ws !== socket) return;
+      this.clearPendingSends();
+      setStatus(false);
+      this.reconnectTimer = setTimeout(() => this.open(), this.retry = Math.min(this.retry * 2, 4000));
+    };
+    socket.onerror = () => socket.close();
   }
   async send(obj) {
-    if (!this.ws || this.ws.readyState !== 1) return false;
-    this.ws.send(JSON.stringify(obj)); return true;
+    if (this.stopped || this.ws?.readyState !== WebSocket.OPEN) return false;
+    if (obj.type === "ack") {
+      this.ws.send(JSON.stringify(obj));
+      return true;
+    }
+    return new Promise((resolve, reject) => {
+      const finish = message => {
+        clearTimeout(timeout);
+        this.pendingSends.delete(obj.id);
+        if (message?.type === "error" && message.code !== "server_error") {
+          reject(new Error(message.detail));
+        } else {
+          resolve(message?.type === "ack");
+        }
+      };
+      const timeout = setTimeout(finish, 5000);
+      this.pendingSends.set(obj.id, finish);
+      try { this.ws.send(JSON.stringify(obj)); } catch { finish(); }
+    });
   }
   reconnectNow() {
-  if (this.ws) { this.ws.onclose = null; try { this.ws.close(); } catch (e) {} }
-  setStatus(false); this.open();
-}
-  close() { this.stopped = true; if (this.ws) this.ws.close(); }
+    this.closeSocket();
+    setStatus(false);
+    this.open();
+  }
+  clearPendingSends() {
+    for (const finish of this.pendingSends.values()) finish();
+  }
+  closeSocket() {
+    clearTimeout(this.reconnectTimer);
+    this.clearPendingSends();
+    const socket = this.ws;
+    this.ws = null;
+    socket?.close();
+  }
+  close() { this.stopped = true; this.closeSocket(); }
 }
 
 class HttpTransport {                     // Protocol B: POST to send, poll every second
   start() { this.stopped = false; this.loop(); }
   async loop() {
     while (!this.stopped) {
+      this.pollAbort = new AbortController();
+      const poll = this.pollAbort;
+      const timeout = setTimeout(() => poll.abort(), 3000);
       try {
-        const r = await fetch(HTTP_API.poll(me), { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(HTTP_API.poll(me), { signal: poll.signal });
         if (!r.ok) throw new Error(r.status);
+        const data = await r.json();
+        if (this.stopped) return;
         setStatus(true);
-        for (const m of HTTP_API.messages(await r.json())) handleIncoming(m);
+        for (const m of data.messages) handleIncoming(m);
         flushOutbox();
-      } catch (e) { setStatus(false); }
+      } catch (e) {
+        if (!this.stopped) setStatus(false);
+      } finally {
+        clearTimeout(timeout);
+      }
       await sleep(1000);
     }
   }
   async send(obj) {
+    let response;
     try {
-      const r = await fetch(obj.type === "ack" ? HTTP_API.ack(me) : HTTP_API.send, {
+      response = await fetch(obj.type === "ack" ? HTTP_API.ack(me) : HTTP_API.send, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(obj), signal: AbortSignal.timeout(3000) });
-      return r.ok;
     } catch (e) { return false; }
+    if (obj.type === "chat" && [400, 422].includes(response.status)) {
+      const error = await response.json();
+      throw new Error(typeof error.detail === "string" ? error.detail : "Server rejected a message");
+    }
+    return response.ok;
   }
   reconnectNow() {}
-  close() { this.stopped = true; }
+  close() { this.stopped = true; this.pollAbort?.abort(); }
 }
 
 function useProtocol(name) {
@@ -192,10 +251,10 @@ async function refreshUsers() {
 /* ---------- 4. incoming messages ---------- */
 async function handleIncoming(m) {
   if (m.type === "ack") return;                         // acks for our own sends: nothing to show
-  if (m.type === "error") return toast(m.error || "Server rejected a message");
+  if (m.type === "error") return toast(m.detail || m.error || "Server rejected a message");
   if (!m.id || !m.from) return;
   // Always ack, even if it is a duplicate, so the server stops resending it.
-  if (m.to === me) transport && transport.send({ type: "ack", id: m.id });
+  if (m.to === me) transport?.send({ type: "ack", id: m.id }).catch(console.warn);
   await addIncoming(m, true);
 }
 
@@ -237,12 +296,27 @@ async function sendText() {
 }
 
 let flushing = false;
+let outboxRetry;
 async function flushOutbox() {                           // keeps order, retries until the send works
   if (flushing) return; flushing = true;
-  while (outbox.length && transport && await transport.send(outbox[0].msg)) {
-    outbox[0].item.pending = false; outbox.shift(); renderLog();
+  clearTimeout(outboxRetry);
+  try {
+    while (outbox.length && transport) {
+      const { msg, item } = outbox[0];
+      try {
+        if (!await transport.send(msg)) break;
+      } catch (error) {
+        item.failed = true;
+        toast(error.message);
+      }
+      item.pending = false;
+      outbox.shift();
+      renderLog();
+    }
+  } finally {
+    flushing = false;
+    if (outbox.length) outboxRetry = setTimeout(flushOutbox, 1000);
   }
-  flushing = false;
 }
 
 /* ---------- 6. UI ---------- */
@@ -274,7 +348,8 @@ function renderLog() {
     d.className = "msg" + (m.mine ? " mine" : "") + (m.pending ? " pending" : "");
     d.textContent = m.text;                              // textContent => special characters shown exactly as typed
     const t = document.createElement("small");
-    t.textContent = new Date(m.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (m.pending ? " · sending" : "");
+    const delivery = m.pending ? " · sending" : m.failed ? " · failed" : "";
+    t.textContent = new Date(m.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + delivery;
     d.append(t); return d;
   }));
   log.scrollTop = log.scrollHeight;

@@ -9,13 +9,13 @@
 5. **Follow the encrypted text.** In `client/app.js`, read `sendText()` and `addIncoming()`. Then read `encrypt()` and `decrypt()` in `client/crypto.js`. The shared key is the secret. The nonce is a random value that can travel with the ciphertext. Keep the same conversation key to read older messages.
 6. **Rehearse the evaluation.** Explain the database, login, replay, and encryption steps using one message. Give the two benchmark means and explain that the benchmark ran through local HTTP on one laptop.
 
-## Run the local demo
+## Run the assembled server locally
 
-From the repo root, install the team's dependencies and run the demo.
+From the repo root, install the team's dependencies and run the team app.
 
 ```powershell
 python -m pip install -r requirements.txt
-python -m uvicorn tests.mamdouh_demo:app --host 127.0.0.1 --port 8000
+python -m uvicorn server.core:app --host 127.0.0.1 --port 8000
 ```
 
 Open **http://localhost:8000** in two separate browser profiles, or in one normal window and one private window. Register Alice and Bob with separate usernames. Sign in and select the other person.
@@ -34,18 +34,18 @@ Phone browsers need a trusted HTTPS address for Web Crypto. A phone opening the 
    $cert = Join-Path $tlsDir 'server.pem'
    $key = Join-Path $tlsDir 'server-key.pem'
    mkcert -cert-file $cert -key-file $key $lanIp localhost 127.0.0.1
-   python -m uvicorn server.core:app --host 0.0.0.0 --port 8000 --ssl-certfile $cert --ssl-keyfile $key
+   python -m uvicorn server.core:app --host 0.0.0.0 --port 8000 --ssl-certfile $cert --ssl-keyfile $key --ws-ping-interval 4 --ws-ping-timeout 4
    ```
 
    For an approved mkcert rehearsal, `mkcert -CAROOT` prints the folder containing the public CA certificate, `rootCA.pem`. Follow the linked instructions for trusting that certificate on the test devices. Use `tests.mamdouh_demo:app` for a rehearsal against the standalone demo. On both phones, open `https://<laptop-ip>:8000`. If the laptop's Wi-Fi address changes, use a certificate that covers the new address.
 3. Before the timed demo, open the same conversation on both phones. Alice selects **Chat key → Generate → Copy → Save key**. Share the copied key privately with Bob. Bob opens **Chat key**, pastes it, and presses **Save key**. Repeat for each pair shown in the demo. Keep using the same key for each pair to read its history.
 4. Send one message in both directions. Then take Bob offline, send a new message from Alice, and bring Bob back online with his chat page still open. Confirm that it appears once without a refresh. Repeat for both protocols after the team server is integrated.
 
-The local demo stores data in `server/mamdouh-demo.db`.
+The team app stores its data in `server/chat.db`. The standalone demo stores data in `server/mamdouh-demo.db`.
 
 ```powershell
 python -m pip install httpx
-python -m unittest -v tests.test_mamdouh_features
+python -m unittest -v tests.test_integrated_chat tests.test_mamdouh_features
 node --test tests/test_mamdouh_crypto.mjs
 node tests/benchmark_mamdouh_encryption.mjs
 ```

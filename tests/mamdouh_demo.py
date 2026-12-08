@@ -63,21 +63,23 @@ def create_app(db_path=storage.DB_PATH.with_name("mamdouh-demo.db")):
                 except (WebSocketDisconnect, OSError, RuntimeError):
                     sockets[chat.to].discard(socket)
 
-    @app.post("/send")
+    @app.post("/http/send")
     async def send(chat: Chat, user: str = Depends(require_user)):
         await persist_and_push(chat, user)
         return {"ok": True}
 
-    @app.post("/ack")
-    def ack(receipt: Ack, user: str = Depends(require_user)):
+    @app.post("/http/ack/{name}")
+    def ack(name: str, receipt: Ack, user: str = Depends(require_user)):
+        if name != user:
+            raise HTTPException(403, "That inbox belongs to another account.")
         storage.mark_delivered(user, receipt.id, db_path)
         return {"ok": True}
 
-    @app.get("/poll/{name}")
+    @app.get("/http/poll/{name}")
     def poll(name: str, user: str = Depends(require_user)):
         if name != user:
             raise HTTPException(403, "That inbox belongs to another account.")
-        return storage.get_missed_messages(user, db_path)
+        return {"messages": storage.get_missed_messages(user, db_path)}
 
     @app.websocket("/ws/{name}")
     async def websocket(socket: WebSocket, name: str):
@@ -105,10 +107,15 @@ def create_app(db_path=storage.DB_PATH.with_name("mamdouh-demo.db")):
                         receipt = Ack.model_validate(frame)
                         await run_in_threadpool(storage.mark_delivered, user, receipt.id, db_path)
                     else:
-                        await persist_and_push(Chat.model_validate(frame), user)
+                        chat = Chat.model_validate(frame)
+                        await persist_and_push(chat, user)
+                        await socket.send_json({"type": "ack", "id": chat.id})
                 except (HTTPException, ValidationError) as error:
                     detail = error.detail if isinstance(error, HTTPException) else "Invalid message."
-                    await socket.send_json({"type": "error", "error": detail})
+                    payload = {"type": "error", "code": "bad_message", "detail": detail}
+                    if isinstance(frame, dict) and isinstance(frame.get("id"), str):
+                        payload["id"] = frame["id"]
+                    await socket.send_json(payload)
         except (WebSocketDisconnect, ValueError):
             pass
         finally:

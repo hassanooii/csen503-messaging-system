@@ -16,17 +16,13 @@ MESSAGE_COLUMNS = """'chat' AS type, id, sender AS "from", recipient AS "to",
 
 
 def _connect(db_path):
-    """Open a connection tuned for many small writes (WAL = fast commits)."""
-    db = sqlite3.connect(db_path, timeout=10)
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA synchronous=NORMAL")
-    db.execute("PRAGMA busy_timeout=5000")
-    return db
+    return sqlite3.connect(db_path, timeout=10)
 
 
 def init_db(db_path=DB_PATH):
     """Create the database tables when the server starts."""
     with closing(_connect(db_path)) as db:
+        db.execute("PRAGMA journal_mode = WAL")
         db.execute("""
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY NOT NULL,
@@ -143,6 +139,11 @@ def end_session(token, db_path=DB_PATH):
 def list_users(db_path=DB_PATH):
     with closing(_connect(db_path)) as db:
         return [row[0] for row in db.execute("SELECT username FROM users ORDER BY username")]
+
+
+def user_exists(username, db_path=DB_PATH):
+    with closing(_connect(db_path)) as db:
+        return db.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is not None
 
 
 def _check_encrypted_text(text):
