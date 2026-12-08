@@ -4,6 +4,8 @@ A chat app: one laptop is the server, each team member's phone is a client (mobi
 
 [Team design and performance report (PDF)](docs/CSEN503-Team-Report.pdf)
 
+To regenerate the PDF from the repository root, run `python -m pip install reportlab==5.1.3` and then `python docs/build_report.py`. The generator reads recorded results. It does not run benchmarks.
+
 ## Team and ownership
 | Member | Part | Files |
 |---|---|---|
@@ -60,6 +62,6 @@ Ack : {"type":"ack","id":"unique-id"}
 - The browser stores conversation keys and encrypted outbox entries in localStorage. Scripts running on the same origin can access them. This classroom app uses manual key sharing. Keep keys private, and use a trusted origin and browser.
 
 ## Tests
-Run `python -m pip install httpx`, then `python -m unittest discover -s tests -p "test_*.py"` and `node --test tests/test_*.mjs`. Open `/netprobe.html` on the server address for Hassan's network test.
+After installing `requirements.txt`, run `python -m unittest discover -s tests -p "test_*.py" -v` and `node --test tests/test_*.mjs`. Open `/netprobe.html` on the server address for Hassan's network test.
 
 With the local server running, `python -m tests.test_protocols localhost:8000 100` compares the two protocols with 100 messages each. The benchmark creates test accounts, so run it against a test database.
