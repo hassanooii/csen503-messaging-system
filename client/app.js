@@ -11,6 +11,13 @@ const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // crypto.randomUUID needs HTTPS, so build our own unique id (works on plain http).
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+// Protocol B addresses live in ONE place, so changing them later is a one-place edit.
+const HTTP_API = {
+  send: "/send",
+  ack:  user => "/ack",
+  poll: user => `/poll/${encodeURIComponent(user)}`,
+  messages: data => Array.isArray(data) ? data : data.messages,  // accepts [...] or {"messages":[...]}
+};
 
 /* ---------- 1. state ---------- */
 let me = null, peer = null, transport = null;
@@ -81,10 +88,10 @@ class HttpTransport {                     // Protocol B: POST to send, poll ever
   async loop() {
     while (!this.stopped) {
       try {
-        const r = await fetch(`/poll/${encodeURIComponent(me)}`, { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(HTTP_API.poll(me), { signal: AbortSignal.timeout(3000) });
         if (!r.ok) throw new Error(r.status);
         setStatus(true);
-        for (const m of await r.json()) handleIncoming(m);
+        for (const m of HTTP_API.messages(await r.json())) handleIncoming(m);
         flushOutbox();
       } catch (e) { setStatus(false); }
       await sleep(1000);
@@ -92,7 +99,7 @@ class HttpTransport {                     // Protocol B: POST to send, poll ever
   }
   async send(obj) {
     try {
-      const r = await fetch(obj.type === "ack" ? "/ack" : "/send", {
+      const r = await fetch(obj.type === "ack" ? HTTP_API.ack(me) : HTTP_API.send, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(obj), signal: AbortSignal.timeout(3000) });
       return r.ok;
