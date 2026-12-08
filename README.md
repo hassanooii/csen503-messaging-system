@@ -2,6 +2,8 @@
 
 A chat app: one laptop is the server, each team member's phone is a client (mobile web page) on the same Wi-Fi.
 
+[Team design and performance report (PDF)](docs/CSEN503-Team-Report.pdf)
+
 ## Team and ownership
 | Member | Part | Files |
 |---|---|---|
