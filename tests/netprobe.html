@@ -16,7 +16,7 @@ document.getElementById("go").onclick = async () => {
   let lost = 0;
   for (let i = 0; i < n; i++) {
     const s = performance.now();
-    try { const r = await fetch("/api/users?x=" + i, { cache: "no-store", signal: AbortSignal.timeout(3000) }); await r.text(); t.push(performance.now() - s); }
+    try { const r = await fetch("/?x=" + i, { cache: "no-store", signal: AbortSignal.timeout(3000) }); await r.text(); t.push(performance.now() - s); }
     catch (e) { lost++; }
     out.textContent = `Running ${i + 1}/${n}…`; await new Promise(r => setTimeout(r, 100));
   }
