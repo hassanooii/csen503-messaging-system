@@ -9,66 +9,201 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-// crypto.randomUUID needs HTTPS, so build our own unique id (works on plain http).
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, "0")).join("");
+// Protocol B addresses live in ONE place, so changing them later is a one-place edit.
+const HTTP_API = {
+  send: "/http/send",
+  ack: user => `/http/ack/${encodeURIComponent(user)}`,
+  poll: user => `/http/poll/${encodeURIComponent(user)}`,
+};
 
 /* ---------- 1. state ---------- */
 let me = null, peer = null, transport = null;
-const chats = {};          // peer name -> array of {id, mine, text, time, pending}
-const unread = {};         // peer name -> count
+const chats = Object.create(null);  // peer name -> array of messages
+const unread = Object.create(null); // peer name -> count
 const seen = new Set();    // message ids already shown (no duplicates on screen)
+class SendRejected extends Error {}
 const outbox = [];         // messages waiting for a connection (no loss on our side)
 let knownUsers = [];
+const keyStorageName = other => "chat-key:" + JSON.stringify([me, other]);
+const keyDialog = $("key-dialog");
+let keyPeer = null;
+
+async function conversationKey(other) {
+  const value = localStorage.getItem(keyStorageName(other));
+  if (!value) throw new Error("Set a shared chat key first.");
+  return E2E.importSharedKey(value);
+}
+
+function setChatKey() {
+  const other = peer;
+  if (!other) return;
+  keyPeer = other;
+  $("key-title").textContent = "Chat key for " + other;
+  $("key-value").value = localStorage.getItem(keyStorageName(other)) || "";
+  $("key-status").textContent = "";
+  keyDialog.showModal();
+}
+
+async function copyChatKey() {
+  const input = $("key-value");
+  if (!input.value.trim()) {
+    $("key-status").textContent = "Generate a key or paste one first.";
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(input.value.trim());
+    $("key-status").textContent = "Copied. Share the key privately.";
+  } catch {
+    input.focus();
+    input.select();
+    $("key-status").textContent = "Copy the selected key.";
+  }
+}
+
+async function saveChatKey() {
+  const other = keyPeer;
+  if (!other) return;
+  const value = $("key-value").value.trim();
+  try {
+    await E2E.importSharedKey(value);
+    const name = keyStorageName(other);
+    const current = localStorage.getItem(name);
+    if (current && current !== value &&
+        !window.confirm("Replacing the key can lock older messages. Replace it?")) return;
+    localStorage.setItem(name, value);
+    keyDialog.close();
+    for (const item of chats[other] || []) {
+      if (item.locked) seen.delete(item.id);
+    }
+    chats[other] = (chats[other] || []).filter(item => !item.locked);
+    await loadHistory();
+    if (peer === other) { toast("Chat with " + other); renderLog(); }
+  } catch (error) {
+    $("key-status").textContent = error.message;
+  }
+}
+
+$("key-generate").onclick = () => {
+  $("key-value").value = E2E.generateSharedKey();
+  $("key-status").textContent = "Copy the key, then save it for this chat.";
+};
+$("key-copy").onclick = copyChatKey;
+$("key-cancel").onclick = () => keyDialog.close();
+$("key-save").onclick = saveChatKey;
+keyDialog.addEventListener("close", () => { $("key-value").value = ""; keyPeer = null; });
 
 /* ---------- 2. transports ---------- */
 class WsTransport {                       // Protocol A
+  pendingSends = new Map();
+
   start() { this.stopped = false; this.retry = 500; this.open(); }
   open() {
+    if (this.stopped) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    this.ws = new WebSocket(`${scheme}://${location.host}/ws/${encodeURIComponent(me)}`);
-    this.ws.onopen = () => { this.retry = 500; setStatus(true); loadHistory(); flushOutbox(); };
-    this.ws.onmessage = e => { try { handleIncoming(JSON.parse(e.data)); } catch (err) { console.error(err); } };
-    this.ws.onclose = () => {             // auto-reconnect with backoff (offline sync starts on server side)
-      setStatus(false);
-      if (!this.stopped) setTimeout(() => this.open(), this.retry = Math.min(this.retry * 2, 4000));
+    const socket = this.ws = new WebSocket(`${scheme}://${location.host}/ws/${encodeURIComponent(me)}`);
+    socket.onopen = () => {
+      if (this.stopped || this.ws !== socket) return;
+      this.retry = 500; setStatus(true); loadHistory(); flushOutbox();
     };
-    this.ws.onerror = () => this.ws.close();
+    socket.onmessage = event => {
+      if (this.stopped || this.ws !== socket) return;
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      const complete = this.pendingSends.get(message.id);
+      if (complete && (message.type === "ack" || message.type === "error")) {
+        complete(message);
+      } else {
+        handleIncoming(message);
+      }
+    };
+    socket.onclose = () => {
+      if (this.stopped || this.ws !== socket) return;
+      this.clearPendingSends();
+      setStatus(false);
+      this.reconnectTimer = setTimeout(() => this.open(), this.retry = Math.min(this.retry * 2, 4000));
+    };
+    socket.onerror = () => socket.close();
   }
   async send(obj) {
-    if (!this.ws || this.ws.readyState !== 1) return false;
-    this.ws.send(JSON.stringify(obj)); return true;
+    if (this.stopped || this.ws?.readyState !== WebSocket.OPEN) return false;
+    if (obj.type === "ack") {
+      this.ws.send(JSON.stringify(obj));
+      return true;
+    }
+    return new Promise((resolve, reject) => {
+      const finish = message => {
+        clearTimeout(timeout);
+        this.pendingSends.delete(obj.id);
+        if (message?.type === "error" && message.code !== "server_error") {
+          reject(new SendRejected(message.detail));
+        } else {
+          resolve(message?.type === "ack");
+        }
+      };
+      const timeout = setTimeout(finish, 5000);
+      this.pendingSends.set(obj.id, finish);
+      try { this.ws.send(JSON.stringify(obj)); } catch { finish(); }
+    });
   }
   reconnectNow() {
-  if (this.ws) { this.ws.onclose = null; try { this.ws.close(); } catch (e) {} }
-  setStatus(false); this.open();
-}
-  close() { this.stopped = true; if (this.ws) this.ws.close(); }
+    if (this.stopped || this.ws?.readyState === WebSocket.CONNECTING) return;
+    this.closeSocket();
+    setStatus(false);
+    this.open();
+  }
+  clearPendingSends() {
+    for (const finish of this.pendingSends.values()) finish();
+  }
+  closeSocket() {
+    clearTimeout(this.reconnectTimer);
+    this.clearPendingSends();
+    const socket = this.ws;
+    this.ws = null;
+    socket?.close();
+  }
+  close() { this.stopped = true; this.closeSocket(); }
 }
 
 class HttpTransport {                     // Protocol B: POST to send, poll every second
   start() { this.stopped = false; this.loop(); }
   async loop() {
     while (!this.stopped) {
+      this.pollAbort = new AbortController();
+      const poll = this.pollAbort;
+      const timeout = setTimeout(() => poll.abort(), 3000);
       try {
-        const r = await fetch(`/poll/${encodeURIComponent(me)}`, { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(HTTP_API.poll(me), { signal: poll.signal });
         if (!r.ok) throw new Error(r.status);
+        const data = await r.json();
+        if (this.stopped) return;
         setStatus(true);
-        for (const m of await r.json()) handleIncoming(m);
+        for (const m of data.messages) handleIncoming(m);
         flushOutbox();
-      } catch (e) { setStatus(false); }
+      } catch (e) {
+        if (!this.stopped) setStatus(false);
+      } finally {
+        clearTimeout(timeout);
+      }
       await sleep(1000);
     }
   }
   async send(obj) {
+    let response;
     try {
-      const r = await fetch(obj.type === "ack" ? "/ack" : "/send", {
+      response = await fetch(obj.type === "ack" ? HTTP_API.ack(me) : HTTP_API.send, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(obj), signal: AbortSignal.timeout(3000) });
-      return r.ok;
     } catch (e) { return false; }
+    if (obj.type === "chat" && [400, 422].includes(response.status)) {
+      const error = await response.json();
+      throw new SendRejected(typeof error.detail === "string" ? error.detail : "Server rejected a message");
+    }
+    return response.ok;
   }
   reconnectNow() {}
-  close() { this.stopped = true; }
+  close() { this.stopped = true; this.pollAbort?.abort(); }
 }
 
 function useProtocol(name) {
@@ -79,6 +214,7 @@ function useProtocol(name) {
 
 /* ---------- 3. auth + history ---------- */
 async function authCall(path) {
+  if (!globalThis.crypto?.subtle) return;
   const body = { username: $("u").value.trim(), password: $("p").value };
   if (!body.username || !body.password) return ($("auth-msg").textContent = "Enter a username and a password.");
   try {
@@ -86,14 +222,16 @@ async function authCall(path) {
     const d = await r.json();
     if (!r.ok || d.ok === false) return ($("auth-msg").textContent = d.error || "Request failed.");
     if (path.endsWith("register")) return ($("auth-msg").textContent = "Account created. Now log in.");
-    startSession(body.username);
+    $("p").value = "";
+    await startSession(body.username);
   } catch (e) { $("auth-msg").textContent = "Cannot reach the server. Check the Wi-Fi and the address."; }
 }
 
 async function startSession(name) {
-  me = name; localStorage.setItem("chat-user", name);
+  me = name;
   $("auth").hidden = true; $("app").hidden = false;
-    await loadHistory();                                 // full history from the server (works on any device)
+  await loadHistory();                                 // full history from the server
+  await restoreOutbox();
   useProtocol($("proto").value);
   const lastPeer = localStorage.getItem("chat-peer-" + me);   // reopen the chat that was open before the refresh
   if (lastPeer && lastPeer !== me) { if (!knownUsers.includes(lastPeer)) knownUsers.push(lastPeer); openChat(lastPeer); }
@@ -102,7 +240,9 @@ async function startSession(name) {
 
 async function loadHistory() {
   try {
-    const list = await (await fetch(`/api/history/${encodeURIComponent(me)}`)).json();
+    const response = await fetch(`/api/history/${encodeURIComponent(me)}`);
+    if (!response.ok) return;
+    const list = await response.json();
     for (const m of list) await addIncoming(m, false);
   } catch (e) { console.warn("history unavailable", e); }
 }
@@ -114,10 +254,10 @@ async function refreshUsers() {
 /* ---------- 4. incoming messages ---------- */
 async function handleIncoming(m) {
   if (m.type === "ack") return;                         // acks for our own sends: nothing to show
-  if (m.type === "error") return toast(m.error || "Server rejected a message");
+  if (m.type === "error") return toast(m.detail || m.error || "Server rejected a message");
   if (!m.id || !m.from) return;
   // Always ack, even if it is a duplicate, so the server stops resending it.
-  transport && transport.send({ type: "ack", id: m.id });
+  if (m.to === me) transport?.send({ type: "ack", id: m.id }).catch(console.warn);
   await addIncoming(m, true);
 }
 
@@ -125,34 +265,126 @@ async function addIncoming(m, live) {
   if (seen.has(m.id)) return;                           // already on screen -> ignore (no duplicates)
   seen.add(m.id);
   const mine = m.from === me, other = mine ? m.to : m.from;
-  let text;
-  try { text = await E2E.decrypt(m.text, other); } catch (e) { text = "[could not decrypt]"; }
-  (chats[other] ||= []).push({ id: m.id, mine, text, time: m.time });
+  let text, locked = false;
+  try {
+    text = await E2E.decrypt(m.text, await conversationKey(other), m);
+  } catch (error) {
+    text = "[Set the shared chat key to read this message]";
+    locked = true;
+  }
+  (chats[other] ||= []).push({ id: m.id, mine, text, time: m.time, locked });
   if (!knownUsers.includes(other) && other !== me) knownUsers.push(other);
   if (live && other !== peer) unread[other] = (unread[other] || 0) + 1;
   renderUsers(); if (other === peer) renderLog();
 }
 
 /* ---------- 5. sending ---------- */
-async function sendText() {
+let composeQueue = Promise.resolve();
+function sendText() {
   const box = $("text"), text = box.value;
   if (!text.trim() || !peer) return;
-  box.value = ""; autosize();
-  const msg = { type: "chat", id: uid(), from: me, to: peer,
-                text: await E2E.encrypt(text, peer), time: Math.floor(Date.now() / 1000) };
+  const other = peer;
+  composeQueue = composeQueue.then(() => queueMessage(box, text, other)).catch(error => toast(error.message));
+}
+
+async function queueMessage(box, text, other) {
+  const msg = { type: "chat", id: uid(), from: me, to: other,
+                time: Math.floor(Date.now() / 1000) };
+  try {
+    msg.text = await E2E.encrypt(text, await conversationKey(other), msg);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  if (box.value === text) { box.value = ""; autosize(); }
   seen.add(msg.id);
   const item = { id: msg.id, mine: true, text, time: msg.time, pending: true };
-  (chats[peer] ||= []).push(item); renderLog();
-  outbox.push({ msg, item }); flushOutbox();
+  (chats[other] ||= []).push(item); renderLog();
+  queuedAt = Math.max(Date.now(), queuedAt + 1);
+  outbox.push({ msg, item, queuedAt }); writeOutboxEntry(msg, false); flushOutbox();
+}
+
+const outboxPrefix = () => "chat-outbox:" + me + ":";
+let queuedAt = 0;
+
+function writeOutboxEntry(msg, failed) {
+  try {
+    const name = outboxPrefix() + msg.id;
+    if (failed === undefined) localStorage.removeItem(name);
+    else localStorage.setItem(name, JSON.stringify({
+      msg, failed, queuedAt: outbox.find(entry => entry.msg.id === msg.id)?.queuedAt,
+    }));
+  } catch {
+    toast("This browser could not save the outbox. Keep this tab open.");
+  }
+}
+
+async function restoreOutbox() {
+  const names = Object.keys(localStorage).filter(name => name.startsWith(outboxPrefix()));
+  const saved = [];
+  for (const name of names) {
+    try {
+      const entry = JSON.parse(localStorage.getItem(name));
+      if (entry?.msg?.from === me) saved.push(entry);
+    } catch { continue; }
+  }
+  saved.sort((a, b) => (a.queuedAt ?? a.msg.time * 1000) - (b.queuedAt ?? b.msg.time * 1000));
+  for (const record of saved) {
+    const {msg, failed} = record;
+    if (seen.has(msg.id)) {
+      writeOutboxEntry(msg);
+      continue;
+    }
+    await addIncoming(msg, false);
+    const item = chats[msg.to].find(entry => entry.id === msg.id);
+    item.failed = failed;
+    item.pending = !failed;
+    const order = record.queuedAt ?? msg.time * 1000;
+    queuedAt = Math.max(queuedAt, order);
+    outbox.push({msg, item, queuedAt: order});
+  }
 }
 
 let flushing = false;
-async function flushOutbox() {                           // keeps order, retries until the send works
-  if (flushing) return; flushing = true;
-  while (outbox.length && transport && await transport.send(outbox[0].msg)) {
-    outbox[0].item.pending = false; outbox.shift(); renderLog();
+let outboxRetry;
+function hasReadyMessage() {
+  const earlier = new Set();
+  return outbox.some(({msg, item}) => {
+    if (earlier.has(msg.to)) return false;
+    earlier.add(msg.to);
+    return !item.failed;
+  });
+}
+
+async function flushOutbox() {
+  if (flushing) return;
+  flushing = true;
+  clearTimeout(outboxRetry);
+  try {
+    const blocked = new Set();
+    for (const entry of [...outbox]) {
+      const {msg, item} = entry;
+      if (!transport) break;
+      if (blocked.has(msg.to)) continue;
+      if (item.failed) { blocked.add(msg.to); continue; }
+      try {
+        if (!await transport.send(msg)) break;
+        outbox.splice(outbox.indexOf(entry), 1);
+        writeOutboxEntry(msg);
+      } catch (error) {
+        if (!(error instanceof SendRejected)) break;
+        item.failed = true;
+        blocked.add(msg.to);
+        writeOutboxEntry(msg, true);
+        toast(error.message);
+      }
+      item.pending = false;
+      renderLog();
+    }
+  } finally {
+    flushing = false;
+    if (hasReadyMessage()) outboxRetry = setTimeout(flushOutbox, 1000);
   }
-  flushing = false;
 }
 
 /* ---------- 6. UI ---------- */
@@ -174,6 +406,7 @@ function renderUsers() {
 function openChat(n) {
   peer = n; unread[n] = 0; $("title").textContent = "Chat with " + n;
   localStorage.setItem("chat-peer-" + me, n);
+  $("chat-key").hidden = false;
   $("text").disabled = $("btn-send").disabled = false; renderUsers(); renderLog();
 }
 function renderLog() {
@@ -183,8 +416,34 @@ function renderLog() {
     d.className = "msg" + (m.mine ? " mine" : "") + (m.pending ? " pending" : "");
     d.textContent = m.text;                              // textContent => special characters shown exactly as typed
     const t = document.createElement("small");
-    t.textContent = new Date(m.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (m.pending ? " · sending" : "");
-    d.append(t); return d;
+    const delivery = m.pending ? " · queued" : m.failed ? " · failed" : m.mine ? " · sent" : "";
+    t.textContent = new Date(m.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + delivery;
+    d.append(t);
+    if (m.failed) {
+      const retry = document.createElement("button");
+      retry.textContent = "Retry";
+      retry.onclick = () => {
+        m.failed = false;
+        m.pending = true;
+        const entry = outbox.find(entry => entry.item === m);
+        if (entry) writeOutboxEntry(entry.msg, false);
+        renderLog();
+        flushOutbox();
+      };
+      d.append(retry);
+      const discard = document.createElement("button");
+      discard.textContent = "Discard";
+      discard.onclick = () => {
+        const index = outbox.findIndex(entry => entry.item === m);
+        if (index < 0 || !window.confirm("Discard this failed message?")) return;
+        const [{msg}] = outbox.splice(index, 1);
+        writeOutboxEntry(msg);
+        chats[msg.to] = chats[msg.to].filter(item => item !== m);
+        renderLog();
+        flushOutbox();
+      };
+      d.append(discard);
+    } return d;
   }));
   log.scrollTop = log.scrollHeight;
 }
@@ -193,23 +452,41 @@ function autosize() { const t = $("text"); t.style.height = "auto"; t.style.heig
 $("btn-login").onclick = () => authCall("/api/login");
 $("btn-register").onclick = () => authCall("/api/register");
 $("btn-send").onclick = sendText;
+$("chat-key").onclick = setChatKey;
 $("text").oninput = autosize;
 $("text").onkeydown = e => {
   const phone = matchMedia("(pointer: coarse)").matches;      // new line
   if (e.key === "Enter" && !e.shiftKey && !phone) { e.preventDefault(); sendText(); }
 };
 $("proto").onchange = () => useProtocol($("proto").value);
-$("btn-logout").onclick = () => { localStorage.removeItem("chat-user"); localStorage.removeItem("chat-peer-" + me); location.reload(); };
+$("btn-logout").onclick = async () => {
+  try {
+    const response = await fetch("/api/logout", { method: "POST" });
+    if (!response.ok) throw new Error();
+    localStorage.removeItem("chat-peer-" + me);
+    location.reload();
+  } catch (error) {
+    toast("Could not log out. Check your connection and try again.");
+  }
+};
 // When the phone's network returns, reconnect immediately instead of waiting for the backoff timer.
 window.addEventListener("online", () => transport && transport.reconnectNow());
-document.addEventListener("visibilitychange", () => { if (!document.hidden && transport) transport.reconnectNow(); });
-// Restore the session only if the saved user still exists on the server.
-(async () => {
-  const saved = localStorage.getItem("chat-user");
-  if (!saved) return;
-  try {
-    const users = await (await fetch("/api/users")).json();
-    if (users.includes(saved)) return startSession(saved);
-  } catch (e) {}
-  localStorage.removeItem("chat-user");          // stale session: show the login screen
-})();
+window.addEventListener("offline", () => {
+  if (transport instanceof WsTransport) transport.closeSocket();
+  if (transport) setStatus(false);
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && transport instanceof WsTransport &&
+      (!transport.ws || transport.ws.readyState >= WebSocket.CLOSING)) transport.reconnectNow();
+});
+// Restore the session after a refresh (Log out clears it).
+if (globalThis.crypto?.subtle) {
+  fetch("/api/session")
+    .then(response => response.ok ? response.json() : null)
+    .then(session => { if (session) return startSession(session.username); })
+    .catch(error => console.warn("Session unavailable", error));
+} else {
+  $("https-required").hidden = false;
+  $("btn-login").disabled = true;
+  $("btn-register").disabled = true;
+}

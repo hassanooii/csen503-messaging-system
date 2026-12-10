@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <p id="https-required" role="alert" hidden>Open the trusted HTTPS address to sign in and use encrypted chat.</p>
   <!-- Login / register screen -->
   <section id="auth">
     <h1>Sign in to chat</h1>
@@ -33,6 +34,7 @@
     <nav id="users" aria-label="Conversations"></nav>
     <main>
       <h2 id="title">Pick someone to chat with</h2>
+      <button id="chat-key" class="ghost" hidden>Chat key</button>
       <div id="log"></div>
       <div class="row">
         <textarea id="text" rows="1" placeholder="Type a message" disabled></textarea>
@@ -40,6 +42,21 @@
       </div>
     </main>
   </section>
+
+  <dialog id="key-dialog" aria-labelledby="key-title">
+    <h2 id="key-title">Chat key</h2>
+    <label for="key-value">Generate a key or paste the key your chat partner shared privately.</label>
+    <input id="key-value" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="row">
+      <button id="key-generate" type="button" class="ghost">Generate</button>
+      <button id="key-copy" type="button" class="ghost">Copy</button>
+    </div>
+    <p id="key-status" role="status"></p>
+    <div class="row">
+      <button id="key-cancel" type="button" class="ghost">Cancel</button>
+      <button id="key-save" type="button">Save key</button>
+    </div>
+  </dialog>
 
   <script src="crypto.js"></script> <!-- Mamdouh: E2E.encrypt / E2E.decrypt -->
   <script src="app.js"></script>

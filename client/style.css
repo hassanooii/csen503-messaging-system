@@ -41,4 +41,10 @@ main h2{margin:0 0 .5rem;font-size:1rem;color:var(--muted);font-weight:600}
 .msg small{display:block;font-size:.7rem;opacity:.7;margin-top:.15rem}
 .msg.pending{opacity:.6}
 #text{resize:none;flex:4;max-height:6rem}
+#https-required{margin:.8rem;color:var(--bad);text-align:center}
+#key-dialog{width:min(26rem, calc(100% - 2rem));border:1px solid var(--line);border-radius:14px;color:var(--ink)}
+#key-dialog::backdrop{background:#14202b80}
+#key-dialog h2{margin-top:0}
+#key-value{width:100%;margin:.5rem 0}
+#key-status{min-height:1.4em}
 @media (prefers-reduced-motion:no-preference){.msg{transition:opacity .2s}}
