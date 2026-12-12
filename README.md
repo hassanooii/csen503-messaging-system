@@ -29,9 +29,9 @@ On the laptop, open `http://localhost:8000`.
 
 1. Join the same Wi-Fi or hotspot on the laptop and phones. On Windows, use `ipconfig` to find the laptop’s Wi-Fi IPv4 address.
 2. Prepare a certificate that covers the address the phones will open. Follow the [HTTPS walkthrough](docs/mamdouh_walkthrough.md#set-up-https-and-keys-before-the-phone-demo) to get the certificate and key paths. Run the HTTPS command with `--host 0.0.0.0` so the server listens on the LAN.
-3. Open `https://<laptop-wi-fi-ip>:8000/stats` on each phone to confirm reachability and certificate trust. Then open the same address without `/stats`, sign in, set the same conversation key on both devices, and test each protocol.
+3. Open `https://<laptop-wi-fi-ip>:8000/stats` on each phone to confirm reachability (tap Proceed once on the certificate warning). Then open the same address without `/stats`, sign in, set the same conversation key on both devices, and test each protocol.
 
-On Windows, allow inbound TCP port 8000 on the Private profile for the demo network. Verify each phone can open `https://<laptop-ip>:8000/stats` without a certificate warning. If the page is unreachable, check that the devices share the same hotspot and that client isolation is disabled. The [HTTPS walkthrough](docs/mamdouh_walkthrough.md) shows the certificate and Uvicorn options.
+On Windows, allow inbound TCP port 8000 on the Private profile for the demo network. Verify each phone can open `https://<laptop-ip>:8000/stats` (tap Proceed once on the certificate warning). If the page is unreachable, check that the devices share the same hotspot and that client isolation is disabled. The [HTTPS walkthrough](docs/mamdouh_walkthrough.md) shows the certificate and Uvicorn options.
 
 ## Message format (shared contract)
 ```

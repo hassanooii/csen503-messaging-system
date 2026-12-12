@@ -69,8 +69,8 @@ def system_page(websocket_mean, http_mean):
                   "hassanooii/csen503-messaging-system</link>", BODY),
         *section("Network and link layer", [
             "<b>Local topology.</b> One laptop runs FastAPI and Uvicorn. Phones join the same Wi-Fi or hotspot. "
-            "For phones, bind to 0.0.0.0 on TCP port 8000 and open the laptop's trusted HTTPS address. "
-            "The certificate covers that address and its issuer must be trusted by each phone.",
+            "For phones, bind to 0.0.0.0 on TCP port 8000 and open the laptop's HTTPS address. "
+            "The certificate comes from a local mkcert CA and covers that address. In the tested demo flow, tap Proceed once on the browser's certificate warning. No phone setting is changed.",
             "<b>Interface.</b> The browser provides account access, separate conversation logs, a connection "
             "indicator, and a protocol switch. Received text is displayed as text.",
         ]),
@@ -125,12 +125,12 @@ def features_page():
             "<b>Key sharing.</b> One participant generates a conversation key and shares it privately. "
             "Both participants save it in their browsers. A new device needs that key to read encrypted history.",
             "<b>Known limits.</b> Key sharing is manual. Scripts on the same origin can access keys in localStorage. "
-            "Clearing browser data can remove those keys. Phone browsers require trusted HTTPS for Web Crypto.",
+            "Clearing browser data can remove those keys. Phone browsers require an HTTPS page for Web Crypto.",
         ]),
         *section("Verification and demo rehearsal", [
             "Automated checks cover login, restricted history, offline replay, retries, duplicate IDs, receipts, multiple "
             "connections, and delivery across both protocols. The crypto tests check altered input and wrong keys.",
-            "On two phones, confirm trusted HTTPS, disconnect one phone, and verify automatic replay without a "
+            "On two phones, confirm the HTTPS page loads, disconnect one phone, and verify automatic replay without a "
             "refresh. Repeat for both protocols.",
             "Entry point: <font name='Courier'>server/core.py</font>. Transport code: "
             "<font name='Courier'>server/protocols/</font>. Browser encryption: <font name='Courier'>client/crypto.js</font>.",

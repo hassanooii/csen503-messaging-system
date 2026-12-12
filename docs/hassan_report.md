@@ -1,10 +1,10 @@
 ## Phone interface and network setup (Hassan)
 
-The network measurements below come from the original phone probe. For current phone access over trusted HTTPS and the updated chat-key controls, see the [demo walkthrough](mamdouh_walkthrough.md).
+The network measurements below come from the original phone probe. For current phone access over HTTPS and the updated chat-key controls, see the [demo walkthrough](mamdouh_walkthrough.md).
 
 **Network setup**
 - The laptop binds to `0.0.0.0:8000` with TLS. Phones on the same Wi-Fi or hotspot open `https://<laptop-ip>:8000`. Laptop-only development may use `http://localhost:8000`.
-- The Windows firewall must allow inbound TCP 8000 on the demo network. For mkcert, each phone must trust the local CA before it opens the app. Check that the page loads without a certificate warning, then sign in and set the conversation key in the browser.
+- The Windows firewall must allow inbound TCP 8000 on the demo network. Each phone opens the HTTPS address, taps Proceed once on the certificate warning, then signs in and sets the conversation key. No certificate is installed on the phones.
 - Hotspot client isolation checked before the demo (all phones reach the server).
 
 **Interface**
