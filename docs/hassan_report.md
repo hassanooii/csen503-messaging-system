@@ -11,9 +11,9 @@ The network measurements below come from the original phone probe. For current p
 - Mobile-first single page: login/register, conversation bar, one chat log per user, connection dot.
 - Protocol switch (A: WebSocket, B: HTTP polling) swaps one transport class.
 - Duplicates ignored by message id; every received message acked; unsent messages kept in an outbox.
-- Auto reconnect with backoff and on `online` event (reloading history on reconnect), so missed messages arrive without refresh.
-- Login uses an HTTP-only session cookie issued by the server; the page only remembers the last open chat in `localStorage`.
-- Encryption: the page calls `E2E.encrypt/decrypt`. A "Set or copy chat key" button imports the shared key, stored in `localStorage`; without the key messages show as locked.
+- WebSocket reconnects with backoff and on the browser's `online` event. HTTP polling resumes on its regular polling loop. Missed messages arrive without a refresh.
+- Login uses an HttpOnly session cookie issued by the server. The browser keeps the last selected chat, encrypted outbox entries, and shared keys in `localStorage`.
+- The **Chat key** dialog imports the shared key used by `E2E.encrypt` and `E2E.decrypt`. Encrypted messages appear locked until the browser has the key.
 - Known limits: no group chat; encryption needs HTTPS on phones; clearing browser data loses the key.
 
 **Performance test: network conditions** (`client/netprobe.html`)

@@ -65,7 +65,7 @@ def system_page(websocket_mean, http_mean):
     return [
         Paragraph("Real-Time Client-Server Messaging System", TITLE),
         Paragraph("Team: Mohamed, Bassem, Hassan, and Mamdouh", BODY),
-        Paragraph("Repository: <link href='https://github.com/hassanooii/csen503-messaging-system/tree/integration-test'>"
+        Paragraph("Repository: <link href='https://github.com/hassanooii/csen503-messaging-system'>"
                   "hassanooii/csen503-messaging-system</link>", BODY),
         *section("Network and link layer", [
             "<b>Local topology.</b> One laptop runs FastAPI and Uvicorn. Phones join the same Wi-Fi or hotspot. "
