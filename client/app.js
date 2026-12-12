@@ -9,8 +9,14 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
-  byte => byte.toString(16).padStart(2, "0")).join("");
+let lastMessageIdTime = 0;
+function uid() {
+  // SQLite uses the ID to break timestamp ties when replaying a backlog.
+  lastMessageIdTime = Math.max(Date.now(), lastMessageIdTime + 1);
+  const random = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+  return lastMessageIdTime.toString(16).padStart(12, "0") + "-" + random;
+}
 // Protocol B addresses live in ONE place, so changing them later is a one-place edit.
 const HTTP_API = {
   send: "/http/send",
@@ -411,7 +417,9 @@ function openChat(n) {
 }
 function renderLog() {
   const log = $("log");
-  log.replaceChildren(...(chats[peer] || []).map(m => {
+  const messages = [...(chats[peer] || [])].sort((a, b) =>
+    a.time - b.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  log.replaceChildren(...messages.map(m => {
     const d = document.createElement("div");
     d.className = "msg" + (m.mine ? " mine" : "") + (m.pending ? " pending" : "");
     d.textContent = m.text;                              // textContent => special characters shown exactly as typed
